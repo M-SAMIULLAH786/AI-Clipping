@@ -633,7 +633,7 @@ with tab4:
 | AI highlight detection and transcription | Groq Whisper + LLM transcript scoring, rationale and content analysis; heuristic fallback |
 | Vertical, square and landscape exports | Included |
 | Subtitle burn-in | Included, static style |
-| AI titles, descriptions, hashtags and tags | Included |
+| Script-to-voiceover studio | New Add Transcript tab: 1–4 speaker assignments, male/female neural voices, sequential narration, optional original-audio mix/mute and optional script subtitles |\n| AI titles, descriptions, hashtags and tags | Included |
 | Trending discovery | Google Trends RSS-derived ideas, not platform rankings |
 | Trim, speed, colour, timed text and persistent channel branding | Quick Editor with per-layer font, colour, size and text-style controls |
 | Multi-clip timeline, split, undo/redo and timed text overlays | Included as a lightweight sequential timeline |
