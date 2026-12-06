@@ -196,20 +196,30 @@ def extract_vision_frames(video,total,work,count=9):
     for i in range(count):
         stamp=min(max(0.1,total-0.1),(i+0.5)*total/count)
         path=work/f"vision_{i:02d}.jpg"
-        p=subprocess.run(["ffmpeg","-hide_banner","-loglevel","error","-ss",f"{stamp:.2f}","-i",str(video),"-frames:v","1","-vf","scale=768:-2","-q:v","5",str(path)],capture_output=True)
+        p=subprocess.run(["ffmpeg","-hide_banner","-loglevel","error","-ss",f"{stamp:.2f}","-i",str(video),"-frames:v","1","-vf","scale=512:-2","-q:v","6",str(path)],capture_output=True)
         if p.returncode==0 and path.exists() and path.stat().st_size:
             frames.append({"time":round(stamp,2),"path":path,"data_url":"data:image/jpeg;base64,"+base64.b64encode(path.read_bytes()).decode("ascii")})
     return frames
 
 def groq_vision_json(client,frames,prompt):
-    """Send at most three sampled frames per vision request (Groq vision model limit)."""
+    """Send compact batches of up to three frames and retry brief Groq rate limits once."""
     content=[{"type":"text","text":prompt}]
     for frame in frames[:3]:
         content.append({"type":"text","text":f"Frame timestamp: {frame['time']} seconds"})
         content.append({"type":"image_url","image_url":{"url":frame["data_url"]}})
-    response=client.chat.completions.create(model="qwen/qwen3.8-27b",
-        messages=[{"role":"user","content":content}],temperature=0.2,max_tokens=1400)
-    return parse_ai_json(response.choices[0].message.content or "")
+    for attempt in range(2):
+        try:
+            response=client.chat.completions.create(model="qwen/qwen3.8-27b",
+                messages=[{"role":"user","content":content}],temperature=0.2,max_tokens=900)
+            return parse_ai_json(response.choices[0].message.content or "")
+        except Exception as e:
+            if getattr(e,"status_code",None)==429 and attempt==0:
+                import time
+                time.sleep(3)
+                continue
+            if getattr(e,"status_code",None)==429:
+                raise RuntimeError("Groq vision rate limit is still active. Wait about 30 seconds and retry; no Creator DNA profile was created.") from e
+            raise
 
 def analyse_visual_story(client,frames):
     observations=[]
@@ -1124,7 +1134,7 @@ with tab_director:
                     work=Path(td); ref=work/Path(reference_video.name).name; ref.write_bytes(reference_video.getvalue()); length=dur(ref)
                     if length>300: raise RuntimeError("Keep the reference video under 5 minutes.")
                     bar.progress(.2,text="Extracting nine reference frames...")
-                    frames=extract_vision_frames(ref,length,work,9)
+                    frames=extract_vision_frames(ref,length,work,3)
                     if not frames: raise RuntimeError("Could not extract reference frames.")
                     bar.progress(.45,text="AI is studying your visual identity...")
                     profile=build_creator_dna(client,frames); profile["reference_file"]=reference_video.name
