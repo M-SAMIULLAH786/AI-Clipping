@@ -155,7 +155,7 @@ try: api=st.secrets["GROQ_API_KEY"]
 except Exception:
     st.error("Add GROQ_API_KEY in Streamlit Settings → Secrets."); st.code('GROQ_API_KEY = "gsk_your_key_here"'); st.stop()
 client=Groq(api_key=api)
-tab1,tab2,tab_smartcut,tab_transcript,tab_enhancer,tab3,tab5,tab4=st.tabs(["Create Clips","Quick Editor","AI Smart Cut","Add Transcript","Video Enhancer","Hashtag Studio","Timeline Editor","Feature Map"])
+tab1,tab2,tab_smartcut,tab_transcript,tab_enhancer,tab_background,tab3,tab5,tab4=st.tabs(["Create Clips","Quick Editor","AI Smart Cut","Add Transcript","Video Enhancer","AI Background Studio","Hashtag Studio","Timeline Editor","Feature Map"])
 with tab1:
     ratio=st.selectbox("Output ratio",["9:16","1:1","4:5","16:9"])
     burn=st.checkbox("Burn subtitles",True)
@@ -710,6 +710,61 @@ with tab_enhancer:
     else:
         st.info("Upload a video to choose enhancement settings and render an improved copy. Your original file is not modified.")
 
+with tab_background:
+    st.subheader("🪄 AI Background Studio")
+    st.caption("Replace a green or blue screen with a custom background. This first version uses FFmpeg chroma keying; it does not automatically segment people from ordinary backgrounds.")
+    fg=st.file_uploader("Upload foreground video (green/blue screen)",type=["mp4","mov","mkv","webm","avi","m4v"],key="bg_foreground")
+    if fg:
+        st.video(fg)
+        bg_mode=st.radio("Replacement background",["Solid colour","Upload an image","Upload a background video"],horizontal=True,key="bg_mode")
+        bg_image=None; bg_video=None
+        if bg_mode=="Solid colour":
+            bg_color=st.color_picker("Background colour","#243B55",key="bg_solid_color")
+        elif bg_mode=="Upload an image":
+            bg_image=st.file_uploader("Choose background image",type=["png","jpg","jpeg","webp"],key="bg_image")
+            if bg_image: st.image(bg_image,caption="Replacement background")
+        else:
+            bg_video=st.file_uploader("Choose background video",type=["mp4","mov","mkv","webm"],key="bg_video")
+            if bg_video: st.video(bg_video)
+        key_color=st.selectbox("Screen colour to remove",["Green","Blue","Custom"],key="bg_key_color")
+        custom_key=st.color_picker("Custom key colour","#00FF00",key="bg_custom_key") if key_color=="Custom" else ("#00FF00" if key_color=="Green" else "#0000FF")
+        similarity=st.slider("Key sensitivity",0.05,0.50,0.22,0.01,key="bg_similarity")
+        blend=st.slider("Edge softness",0.0,0.30,0.08,0.01,key="bg_blend")
+        if st.button("Replace video background",type="primary",key="bg_render",disabled=(bg_mode=="Upload an image" and bg_image is None) or (bg_mode=="Upload a background video" and bg_video is None)):
+            try:
+                with tempfile.TemporaryDirectory() as td:
+                    work=Path(td); foreground=work/Path(fg.name).name; foreground.write_bytes(fg.getvalue())
+                    duration=dur(foreground)
+                    if duration>300: raise RuntimeError("For free Cloud processing, use foreground videos up to 5 minutes.")
+                    probe=subprocess.run(["ffprobe","-v","error","-select_streams","v:0","-show_entries","stream=width,height","-of","csv=s=x:p=0",str(foreground)],capture_output=True,text=True)
+                    dims=probe.stdout.strip().split("x") if probe.returncode==0 else []
+                    if len(dims)!=2: raise RuntimeError("Could not read foreground video dimensions.")
+                    width,height=map(int,dims)
+                    key_hex=custom_key.lstrip("#")
+                    if len(key_hex)!=6: raise RuntimeError("Choose a valid key colour.")
+                    key_ff="0x"+key_hex.upper()
+                    args=["-i",str(foreground)]
+                    if bg_mode=="Solid colour":
+                        args += ["-f","lavfi","-i",f"color=c={bg_color}:s={width}x{height}:r=30:d={duration:.3f}"]
+                    elif bg_mode=="Upload an image":
+                        bg_path=work/Path(bg_image.name).name; bg_path.write_bytes(bg_image.getvalue())
+                        args += ["-loop","1","-i",str(bg_path)]
+                    else:
+                        bg_path=work/Path(bg_video.name).name; bg_path.write_bytes(bg_video.getvalue())
+                        args += ["-stream_loop","-1","-i",str(bg_path)]
+                    graph=f"[1:v]scale={width}:{height}:force_original_aspect_ratio=increase,crop={width}:{height},setsar=1[bg];[0:v]chromakey={key_ff}:{similarity:.3f}:{blend:.3f},format=rgba[fg];[bg][fg]overlay=shortest=1:format=auto,format=yuv420p[outv]"
+                    output=work/"background_replaced.mp4"
+                    with st.spinner("Removing the selected screen colour and composing the new background..."):
+                        ff(args+["-filter_complex",graph,"-map","[outv]","-map","0:a?","-t",f"{duration:.3f}","-c:v","libx264","-preset","veryfast","-crf","22","-c:a","aac","-b:a","160k","-movflags","+faststart",str(output)])
+                    data=output.read_bytes()
+                    st.success("Background replacement complete.")
+                    st.video(data)
+                    st.download_button("Download video with new background",data,file_name="clipify_background_studio.mp4",mime="video/mp4",key="bg_download")
+            except Exception as exc:
+                st.error(f"Background replacement failed: {exc}")
+    else:
+        st.info("Upload a green-screen or blue-screen video to get started. For best results, use even lighting and keep the subject separate from the background.")
+
 with tab3:
     platform=st.selectbox("Platform",["TikTok","Instagram Reels","YouTube Shorts"])
     transcript=st.text_area("Paste transcript or describe video",value=st.session_state.get("transcript",""),height=160)
@@ -851,6 +906,7 @@ with tab4:
 | AI Smart Cut | New tab detects long silent gaps, lets users review cut points, and exports a tighter video |
 | Advanced colour grading | Quick Editor colour presets, temperature, tint, hue, gamma, sharpening, denoise, vignette and video fades |
 | Video Enhancer | Separate enhancement tab with presets, denoise, sharpening, colour correction, deshake, output resizing and FPS conversion |
+| AI Background Studio | Separate chroma-key studio for green/blue screen removal and replacement with solid colours, images or looping videos |
 | Script-to-voiceover studio | Add Transcript tab: typed scripts or microphone-recorded Urdu translated into English, 1–4 neural voice speakers, optional original-audio mix/mute and customizable subtitle colour/size/background |\n| AI titles, descriptions, hashtags and tags | Included |
 | Trending discovery | Google Trends RSS-derived ideas, not platform rankings |
 | Trim, speed, colour, timed text and persistent channel branding | Quick Editor with per-layer font, colour, size and text-style controls |
