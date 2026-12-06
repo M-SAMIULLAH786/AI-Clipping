@@ -120,7 +120,7 @@ with tab2:
                 w,h={"9:16":(1080,1920),"1:1":(1080,1080),"4:5":(1080,1350),"16:9":(1920,1080)}[ratio]
                 vf=f"setpts=PTS/{speed},scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},eq=brightness={brightness}:contrast={contrast}:saturation={saturation}"
                 if overlay.strip():
-                    safe=overlay.replace("\","\\").replace(":","\\:").replace("'","\\'")
+                    safe=overlay.replace(chr(58), chr(92)+chr(58)).replace(chr(39), chr(92)+chr(39))
                     vf+=f",drawtext=text='{safe}':fontcolor=white:fontsize=48:borderw=3:bordercolor=black:x=(w-text_w)/2:y=h*0.78"
                 try:
                     out=work/"edited.mp4"; ff(["-ss",str(start),"-i",str(video),"-t",str(end-start),"-vf",vf,"-c:v","libx264","-preset","veryfast","-crf","23","-c:a","aac",str(out)])
