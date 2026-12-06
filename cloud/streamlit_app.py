@@ -155,7 +155,7 @@ try: api=st.secrets["GROQ_API_KEY"]
 except Exception:
     st.error("Add GROQ_API_KEY in Streamlit Settings → Secrets."); st.code('GROQ_API_KEY = "gsk_your_key_here"'); st.stop()
 client=Groq(api_key=api)
-tab1,tab2,tab_smartcut,tab_transcript,tab_enhancer,tab_background,tab3,tab5,tab4=st.tabs(["Create Clips","Quick Editor","AI Smart Cut","Add Transcript","Video Enhancer","AI Background Studio","Hashtag Studio","Timeline Editor","Feature Map"])
+tab1,tab2,tab_smartcut,tab_transcript,tab_enhancer,tab_background,tab_trailer,tab3,tab5,tab4=st.tabs(["Create Clips","Quick Editor","AI Smart Cut","Add Transcript","Video Enhancer","AI Background Studio","AI Trailer Studio","Hashtag Studio","Timeline Editor","Feature Map"])
 with tab1:
     ratio=st.selectbox("Output ratio",["9:16","1:1","4:5","16:9"])
     burn=st.checkbox("Burn subtitles",True)
@@ -765,6 +765,79 @@ with tab_background:
     else:
         st.info("Upload a green-screen or blue-screen video to get started. For best results, use even lighting and keep the subject separate from the background.")
 
+with tab_trailer:
+    st.subheader("🎞️ AI Trailer Studio")
+    st.caption("Turn a long video into a short, AI-curated teaser montage. Uses transcript-based moment selection and FFmpeg rendering.")
+    trailer_source=st.file_uploader("Upload your long video",type=["mp4","mov","mkv","webm","avi","m4v"],key="trailer_source")
+    if trailer_source:
+        st.video(trailer_source)
+        tcol1,tcol2,tcol3=st.columns(3)
+        with tcol1: trailer_length=st.select_slider("Trailer length",options=[15,20,30,40,45],value=30,key="trailer_length")
+        with tcol2: trailer_ratio=st.selectbox("Trailer format",["9:16","16:9","1:1"],index=0,key="trailer_ratio")
+        with tcol3: trailer_language=st.selectbox("Transcript language",["Auto detect","English","Urdu","Hindi","Arabic","Spanish","French"],key="trailer_language")
+        trailer_style=st.selectbox("Trailer vibe",["Hype & energetic","Professional & informative","Curiosity & mystery","Motivational"],key="trailer_style")
+        trailer_cta=st.text_input("Closing call-to-action","Follow for more",key="trailer_cta")
+        trailer_music=st.file_uploader("Optional background music (you must have rights to use it)",type=["mp3","wav","m4a","aac"],key="trailer_music")
+        st.info("The AI selects moments from spoken content. It cannot verify visual events or guarantee that a teaser will go viral. For best results, use a video with clear speech.")
+        if st.button("✨ Create my AI trailer",type="primary",key="make_trailer"):
+            try:
+                with tempfile.TemporaryDirectory() as td:
+                    work=Path(td); src=work/Path(trailer_source.name).name; src.write_bytes(trailer_source.getvalue())
+                    total=dur(src)
+                    if total<15: raise RuntimeError("Please upload a video at least 15 seconds long.")
+                    if total>600: raise RuntimeError("For free cloud processing, keep trailer source videos under 10 minutes.")
+                    with st.spinner("🎧 Transcribing your video and finding the strongest moments..."):
+                        segs=transcribe(client,src,work,trailer_language)
+                    if not segs: raise RuntimeError("No speech was detected. Try a video with clear spoken audio.")
+                    piece_len=max(5,round(trailer_length/3))
+                    chosen,analysis,mode=rank(segs,total,client,target_count=3,target_length=piece_len)
+                    if len(chosen)<2: raise RuntimeError("Not enough distinct spoken highlights were found. Try a longer video with more speech.")
+                    chosen=chosen[:3]
+                    transcript=" ".join(x["text"] for x in segs)[:6500]
+                    style_instruction={"Hype & energetic":"energetic, punchy and exciting","Professional & informative":"clear, credible and professional","Curiosity & mystery":"curiosity-driven without misleading claims","Motivational":"uplifting and motivational"}[trailer_style]
+                    prompt=("Create concise trailer copy based only on this transcript. Tone: "+style_instruction+
+                        ". Return valid JSON only with keys hook (maximum 9 words), closing_line (maximum 12 words, use this CTA idea: "+trailer_cta[:100]+
+                        "), title (maximum 6 words). Do not invent facts or promise results. Transcript:\n"+transcript)
+                    try:
+                        resp=client.chat.completions.create(model="openai/gpt-oss-20b",messages=[{"role":"user","content":prompt}],temperature=0.6,max_tokens=250)
+                        raw=(resp.choices[0].message.content or "").strip().replace(chr(96)*3+"json","").replace(chr(96)*3,"").strip()
+                        copy=json.loads(raw)
+                    except Exception:
+                        copy={"hook":"The moments you need to hear","title":"A short worth watching","closing_line":trailer_cta or "Follow for more"}
+                    st.markdown("### Your AI trailer concept")
+                    st.markdown("**"+str(copy.get("title","Your Trailer"))+"**")
+                    st.write("Opening hook:",str(copy.get("hook",""))," | Closing:",str(copy.get("closing_line","")))
+                    st.caption("Moment selection: "+mode)
+                    st.write("**Selected moments**")
+                    for i,x in enumerate(chosen,1):
+                        st.write(f"{i}. {x['start']:.1f}s – {x['end']:.1f}s · "+str(x.get("title","Highlight")))
+                        if x.get("reason"): st.caption(x["reason"])
+                    with st.spinner("🎬 Editing the montage and preparing your export..."):
+                        parts=[]
+                        for i,x in enumerate(chosen,1):
+                            part=work/f"moment_{i}.mp4"
+                            render(src,x,segs,part,work,trailer_ratio,True)
+                            parts.append(part)
+                        concat=work/"parts.txt"
+                        concat.write_text("".join("file '"+p.as_posix().replace("'","'\\''")+"'\n" for p in parts),encoding="utf-8")
+                        silent=work/"montage.mp4"
+                        ff(["-f","concat","-safe","0","-i",str(concat),"-c:v","libx264","-preset","veryfast","-crf","23","-c:a","aac","-movflags","+faststart",str(silent)])
+                        final=work/"clipify_ai_trailer.mp4"
+                        if trailer_music:
+                            music=work/Path(trailer_music.name).name; music.write_bytes(trailer_music.getvalue())
+                            ff(["-i",str(silent),"-stream_loop","-1","-i",str(music),"-filter_complex","[1:a]volume=0.22,afade=t=out:st=24:d=5[m];[0:a][m]amix=inputs=2:duration=first:dropout_transition=2[a]","-map","0:v","-map","[a]","-c:v","copy","-c:a","aac","-shortest",str(final)])
+                        else:
+                            shutil.copyfile(silent,final)
+                        trailer_bytes=final.read_bytes()
+                    st.success("Your trailer montage is ready!")
+                    st.video(trailer_bytes)
+                    st.download_button("⬇️ Download AI trailer",data=trailer_bytes,file_name="clipify_ai_trailer.mp4",mime="video/mp4",key="download_ai_trailer")
+                    st.caption("Review the edit before publishing. Background music is mixed at a reduced level; use only music you own or are licensed to use.")
+            except Exception as exc:
+                st.error("Trailer creation failed: "+str(exc))
+    else:
+        st.info("Upload a video with clear speech to let Clipify find the strongest moments and assemble a teaser.")
+
 with tab3:
     platform=st.selectbox("Platform",["TikTok","Instagram Reels","YouTube Shorts"])
     transcript=st.text_area("Paste transcript or describe video",value=st.session_state.get("transcript",""),height=160)
@@ -907,6 +980,7 @@ with tab4:
 | Advanced colour grading | Quick Editor colour presets, temperature, tint, hue, gamma, sharpening, denoise, vignette and video fades |
 | Video Enhancer | Separate enhancement tab with presets, denoise, sharpening, colour correction, deshake, output resizing and FPS conversion |
 | AI Background Studio | Separate chroma-key studio for green/blue screen removal and replacement with solid colours, images or looping videos |
+| AI Trailer Studio | Transcribes long videos, AI-ranks three spoken highlights, generates trailer hook/title/CTA and assembles a captioned montage with optional licensed background music |
 | Script-to-voiceover studio | Add Transcript tab: typed scripts or microphone-recorded Urdu translated into English, 1–4 neural voice speakers, optional original-audio mix/mute and customizable subtitle colour/size/background |\n| AI titles, descriptions, hashtags and tags | Included |
 | Trending discovery | Google Trends RSS-derived ideas, not platform rankings |
 | Trim, speed, colour, timed text and persistent channel branding | Quick Editor with per-layer font, colour, size and text-style controls |
