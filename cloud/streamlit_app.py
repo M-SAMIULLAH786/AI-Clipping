@@ -125,6 +125,59 @@ def rank(segs,total,client=None,target_count=None,target_length=None):
         if all(x["end"]<=y["start"] or x["start"]>=y["end"] for y in selected): selected.append(x)
         if len(selected)>=target_count: break
     return sorted(selected,key=lambda z:z["start"]),analysis,"Heuristic fallback"
+def create_anime_avatar_frames(audio_path,work,gender,total,fps=6):
+    """Create a lightweight original anime-style avatar with audio-energy-driven mouth movement."""
+    import array, math
+    from PIL import Image, ImageDraw
+    raw=work/"avatar_audio.pcm"
+    ff(["-i",str(audio_path),"-vn","-ac","1","-ar","8000","-f","s16le",str(raw)])
+    samples=array.array("h"); samples.frombytes(raw.read_bytes())
+    rate=8000
+    frame_count=max(1,int(math.ceil(total*fps)))
+    frame_dir=work/"anime_avatar_frames"; frame_dir.mkdir()
+    female=(gender=="Female")
+    for i in range(frame_count):
+        t=i/fps
+        a=int(t*rate); b=min(len(samples),a+int(rate/fps))
+        chunk=samples[a:b]
+        rms=math.sqrt(sum(float(v)*v for v in chunk)/max(1,len(chunk))) if chunk else 0
+        talking=rms>260
+        im=Image.new("RGBA",(360,460),(0,0,0,0)); d=ImageDraw.Draw(im)
+        # shoulders and outfit
+        d.ellipse((48,310,312,540),fill=(91,92,176,255) if female else (52,111,170,255))
+        d.polygon([(132,318),(180,370),(228,318),(260,460),(100,460)],fill=(245,245,255,255))
+        # hair behind head
+        hair=(55,35,75,255) if female else (35,42,65,255)
+        d.ellipse((72,28,288,300),fill=hair)
+        if female:
+            d.polygon([(82,95),(48,320),(105,285),(120,130)],fill=hair)
+            d.polygon([(278,90),(315,320),(260,290),(245,125)],fill=hair)
+        # face, neck
+        d.rounded_rectangle((155,265,205,340),radius=16,fill=(245,190,160,255))
+        d.ellipse((92,65,268,300),fill=(255,218,190,255))
+        # fringe
+        d.pieslice((82,28,278,180),180,350,fill=hair)
+        d.polygon([(95,112),(135,65),(150,145),(177,75),(197,145),(235,72),(265,130),(255,165),(100,165)],fill=hair)
+        # eyes and brows
+        for ex in (137,223):
+            d.arc((ex-20,150,ex+20,198),180,360,fill=(55,42,55,255),width=5)
+            d.ellipse((ex-9,165,ex+9,190),fill=(35,75,115,255))
+            d.ellipse((ex-4,168,ex+2,177),fill=(255,255,255,255))
+        d.arc((118,137,157,157),190,340,fill=hair,width=4)
+        d.arc((203,137,242,157),190,340,fill=hair,width=4)
+        # nose and mouth: alternate open/closed mouth from narration energy
+        d.ellipse((177,205,183,211),fill=(205,130,120,255))
+        if talking:
+            d.ellipse((164,220,196,250),fill=(105,35,55,255))
+            d.ellipse((169,222,191,232),fill=(255,145,155,255))
+        else:
+            d.arc((160,215,200,245),15,165,fill=(150,55,65,255),width=5)
+        # anime cheek highlights
+        d.ellipse((108,207,137,218),fill=(255,145,145,90))
+        d.ellipse((223,207,252,218),fill=(255,145,145,90))
+        im.save(frame_dir/f"avatar_{i:06d}.png")
+    return frame_dir,frame_count
+
 def srtstamp(v):
     ms=int(v*1000); h,ms=divmod(ms,3600000); m,ms=divmod(ms,60000); s,ms=divmod(ms,1000)
     return f"{h:02}:{m:02}:{s:02},{ms:03}"
@@ -730,6 +783,19 @@ with tab_transcript:
         subtitle_size=st.slider("Subtitle font size",16,48,26,key="voiceover_subtitle_size")
         subtitle_background=st.selectbox("Subtitle background",["Black translucent box","Outline only","No background"],key="voiceover_subtitle_background")
         st.info("This uses the online Edge text-to-speech service through the edge-tts Python package. It needs an internet connection and may be rate-limited; it is not a guaranteed uptime or commercial voice API.")
+        add_anime_avatar=st.checkbox("🎌 Enable anime speaking avatar",value=False,key="voiceover_add_anime_avatar")
+        avatar_segments=[]
+        if add_anime_avatar:
+            st.caption("Choose an original anime character and the time ranges where it appears. Mouth movement follows the generated narration's audio energy (lightweight 2D animation, not phoneme-perfect lip-sync).")
+            avatar_gender=st.radio("Anime avatar",["Male","Female"],horizontal=True,key="voiceover_anime_gender")
+            avatar_count=st.number_input("Number of avatar timeline segments",min_value=1,max_value=5,value=1,step=1,key="voiceover_avatar_segment_count")
+            for ai in range(int(avatar_count)):
+                with st.expander(f"Avatar segment {ai+1}",expanded=(ai==0)):
+                    ac1,ac2=st.columns(2)
+                    avatar_start=ac1.number_input("Show from (seconds)",min_value=0.0,value=0.0 if ai==0 else float(ai*5),step=0.5,key=f"voiceover_avatar_start_{ai}")
+                    avatar_end=ac2.number_input("Hide at (seconds)",min_value=0.5,value=float((ai+1)*10),step=0.5,key=f"voiceover_avatar_end_{ai}")
+                    avatar_corner=st.selectbox("Screen corner",["Bottom right","Bottom left","Top right","Top left"],key=f"voiceover_avatar_corner_{ai}")
+                    avatar_segments.append({"start":float(avatar_start),"end":float(avatar_end),"corner":avatar_corner})
         if st.button("Generate voiceover and sync to video",type="primary",disabled=not voice_script.strip(),key="voiceover_generate"):
             try:
                 lines=[]
@@ -796,6 +862,30 @@ with tab_transcript:
                         subtitled=work/"voiceover_subtitled.mp4"
                         ff(["-i",str(final_video),"-vf",f"subtitles='{sub_path}':force_style='{style}'","-c:v","libx264","-preset","veryfast","-crf","23","-c:a","copy",str(subtitled)])
                         final_video=subtitled
+                    if add_anime_avatar:
+                        total_for_avatar=dur(final_video)
+                        for ai,seg in enumerate(avatar_segments,1):
+                            if seg["end"]<=seg["start"]: raise RuntimeError(f"Avatar segment {ai}: end time must be after start time.")
+                            if seg["start"]>=total_for_avatar: raise RuntimeError(f"Avatar segment {ai}: start time is beyond the final video duration ({total_for_avatar:.1f}s).")
+                            seg["end"]=min(seg["end"],total_for_avatar)
+                        if total_for_avatar>300: raise RuntimeError("Anime avatar rendering is limited to 5 minutes per export on free CPU hosting. Disable the avatar or shorten the video.")
+                        avatar_dir,avatar_frames=create_anime_avatar_frames(narration,work,avatar_gender,total_for_avatar,6)
+                        avatar_input=work/"avatar_%06d.png"
+                        avatar_video=work/"anime_avatar_composite.mp4"
+                        n=len(avatar_segments)
+                        filters=[]
+                        if n>1:
+                            filters.append(f"[1:v]split={n}"+ "".join(f"[av{i}]" for i in range(n)))
+                        for ai,seg in enumerate(avatar_segments):
+                            src=f"[av{ai}]" if n>1 else "[1:v]"
+                            dst=f"[v{ai}]"
+                            x={"Bottom right":"W-w-28","Bottom left":"28","Top right":"W-w-28","Top left":"28"}[seg["corner"]]
+                            y={"Bottom right":"H-h-28","Bottom left":"H-h-28","Top right":"28","Top left":"28"}[seg["corner"]]
+                            filters.append(f"[{0 if ai==0 else 'v'+str(ai-1)}:v]{src}overlay=x={x}:y={y}:eof_action=pass:enable='between(t,{seg['start']:.3f},{seg['end']:.3f})'{dst}")
+                        filters.append(f"[v{n-1}]null[outv]")
+                        fc=";".join(filters)
+                        ff(["-i",str(final_video),"-framerate","6","-i",str(avatar_dir/"avatar_%06d.png"),"-filter_complex",fc,"-map","[outv]","-map","0:a?","-c:v","libx264","-preset","veryfast","-crf","23","-c:a","copy","-movflags","+faststart",str(avatar_video)])
+                        final_video=avatar_video
                     final_bytes=final_video.read_bytes()
                     st.success(f"Voiceover created. Script narration: {cursor:.1f}s · Final video: {final_duration:.1f}s · Speakers: {speaker_count}")
                     st.audio(narration.read_bytes(),format="audio/mp3")
