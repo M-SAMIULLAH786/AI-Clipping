@@ -150,6 +150,87 @@ with tab3:
         st.dataframe([{"Trending search topic":a,"Hashtag idea":b} for a,b in zip(topics,ideas)],use_container_width=True,hide_index=True)
         st.markdown(f"[Open trend feed]({url})")
     except Exception: st.warning("Trend feed temporarily unavailable; AI-generated tags are still available.")
+
+with tab5:
+    st.subheader("Multi-clip timeline")
+    st.caption("Lightweight sequential timeline using the repository's FFmpeg and ASS caption engines. Split, reorder, undo/redo, add music and render animated word captions.")
+    uploads=st.file_uploader("Add video clips to timeline",type=["mp4","mov","mkv","webm","avi","m4v"],accept_multiple_files=True,key="timeline_uploads")
+    if "timeline_items" not in st.session_state: st.session_state["timeline_items"]=[]
+    if "timeline_undo" not in st.session_state: st.session_state["timeline_undo"]=[]
+    if "timeline_redo" not in st.session_state: st.session_state["timeline_redo"]=[]
+    items=st.session_state["timeline_items"]
+    if uploads:
+        known={x["name"] for x in items}
+        for up in uploads:
+            if up.name not in known:
+                with tempfile.NamedTemporaryFile(suffix=Path(up.name).suffix,delete=False) as tmp:
+                    tmp.write(up.getvalue()); p=tmp.name
+                try: length=dur(Path(p))
+                except Exception: length=0
+                items.append({"name":up.name,"path":p,"start":0.0,"end":length})
+                known.add(up.name)
+    def save_timeline():
+        st.session_state["timeline_undo"].append([dict(x) for x in st.session_state["timeline_items"]])
+        st.session_state["timeline_undo"]=st.session_state["timeline_undo"][-30:]
+        st.session_state["timeline_redo"]=[]
+    b1,b2,b3=st.columns(3)
+    if b1.button("↶ Undo",disabled=not st.session_state["timeline_undo"]):
+        st.session_state["timeline_redo"].append([dict(x) for x in items])
+        st.session_state["timeline_items"]=st.session_state["timeline_undo"].pop(); st.rerun()
+    if b2.button("↷ Redo",disabled=not st.session_state["timeline_redo"]):
+        st.session_state["timeline_undo"].append([dict(x) for x in items])
+        st.session_state["timeline_items"]=st.session_state["timeline_redo"].pop(); st.rerun()
+    if b3.button("Clear timeline",disabled=not items):
+        save_timeline(); st.session_state["timeline_items"]=[]; st.rerun()
+    if items:
+        st.write("**Timeline order**")
+        for i,it in enumerate(items): st.write(f"{i+1}. **{it['name']}** — {it['start']:.1f}s to {it['end']:.1f}s")
+        idx=st.selectbox("Select timeline segment",range(len(items)),format_func=lambda i:f"{i+1}. {items[i]['name']} ({items[i]['start']:.1f}–{items[i]['end']:.1f}s)")
+        selected=items[idx]; c1,c2,c3=st.columns(3)
+        if c1.button("Split at midpoint"):
+            mid=(selected["start"]+selected["end"])/2
+            if mid-selected["start"]>.2 and selected["end"]-mid>.2:
+                save_timeline(); left=dict(selected); right=dict(selected); left["end"]=mid; right["start"]=mid
+                st.session_state["timeline_items"]=items[:idx]+[left,right]+items[idx+1:]; st.rerun()
+        if c2.button("Move up",disabled=idx==0):
+            save_timeline(); new=list(items); new[idx-1],new[idx]=new[idx],new[idx-1]; st.session_state["timeline_items"]=new; st.rerun()
+        if c3.button("Move down",disabled=idx>=len(items)-1):
+            save_timeline(); new=list(items); new[idx+1],new[idx]=new[idx],new[idx+1]; st.session_state["timeline_items"]=new; st.rerun()
+        st.caption("Split creates two editable timeline segments. Undo/redo restores timeline structure.")
+        music=st.file_uploader("Optional background music (MP3/WAV/M4A)",type=["mp3","wav","m4a","aac"],key="timeline_music")
+        caption_text=st.text_area("Optional caption text (word timings are estimated evenly)",key="timeline_caption",height=90)
+        preset=st.selectbox("Animated caption preset",["highlight","creator","gaming","clean","minimal"],index=0)
+        if st.button("Render timeline video",type="primary"):
+            try:
+                with tempfile.TemporaryDirectory() as td:
+                    work=Path(td); rendered=[]
+                    for i,it in enumerate(items):
+                        src=Path(it["path"])
+                        if not src.exists(): raise RuntimeError(f"Missing source file: {it['name']}. Please upload it again.")
+                        part=work/f"part_{i:03d}.mp4"
+                        ff(["-ss",str(it["start"]),"-i",str(src),"-t",str(it["end"]-it["start"]),"-vf","scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,setsar=1,fps=30,format=yuv420p","-c:v","libx264","-preset","veryfast","-crf","23","-c:a","aac","-ar","44100",str(part)])
+                        rendered.append(part)
+                    manifest=work/"concat.txt"
+                    manifest.write_text("\n".join("file '"+p.as_posix().replace("'","'\\''")+"'" for p in rendered),encoding="utf-8")
+                    joined=work/"joined.mp4"; ff(["-f","concat","-safe","0","-i",str(manifest),"-c","copy",str(joined)])
+                    final=work/"clipify_timeline.mp4"
+                    if music:
+                        mp=work/("music"+Path(music.name).suffix); mp.write_bytes(music.getvalue())
+                        ff(["-i",str(joined),"-stream_loop","-1","-i",str(mp),"-filter_complex","[1:a]volume=0.18[bg];[0:a][bg]amix=inputs=2:duration=first:dropout_transition=2[a]","-map","0:v","-map","[a]","-c:v","copy","-c:a","aac","-shortest",str(final)])
+                    else: shutil.copy2(joined,final)
+                    if caption_text.strip():
+                        total_out=dur(final); tokens=caption_text.split(); step=total_out/max(1,len(tokens))
+                        words=[{"word":w,"start":i*step,"end":(i+1)*step} for i,w in enumerate(tokens)]
+                        ass=work/"timeline.ass"
+                        CaptionStyler().build_ass([{"start":0,"end":total_out,"text":caption_text,"words":words}],0,total_out,str(ass),style_preset=preset)
+                        subtitled=work/"captioned.mp4"
+                        ff(["-i",str(final),"-vf",ffmpeg_ass_filter(str(ass)),"-c:v","libx264","-preset","veryfast","-crf","23","-c:a","copy",str(subtitled)]); final=subtitled
+                    data=final.read_bytes(); st.video(data)
+                    st.download_button("Download timeline export",data,file_name="clipify_timeline.mp4",mime="video/mp4")
+                    st.success(f"Rendered {len(items)} timeline segments.")
+            except Exception as e: st.error(f"Timeline render failed: {e}")
+    else: st.info("Upload two or more clips to start building a timeline.")
+
 with tab4:
     st.markdown("""
 | Original repo feature | Cloud edition |
@@ -163,7 +244,8 @@ with tab4:
 | Multi-clip timeline, split, undo/redo | Included as a lightweight sequential timeline |
 | Face/body tracking and dual-speaker split | Original face tracker exists; cloud integration still needs testing |
 | Animated caption presets and karaoke captions | Included in Timeline Editor using the original ASS CaptionStyler |
-| Background music | User-uploaded music mix included; bundled song library not ported |\n| Kokoro narration | Not included in free cloud build |
+| Background music | User-uploaded music mix included; bundled song library not ported |
+| Kokoro narration | Not included in free cloud build |
 | OBS/RTMP live clipping | Not supported on Streamlit Community Cloud |
 | YouTube/Twitch/Kick imports, Clippy and upscaler | Not included |
 """)
