@@ -505,7 +505,32 @@ with tab_transcript:
     if voice_video:
         st.video(voice_video)
         voice_duration=None
-        voice_script=st.text_area("Paste your script / dialogue",height=220,placeholder="1: Welcome back to the channel!\n2: Today we are exploring something amazing.\n1: Let's get started.",key="voiceover_script")
+        live_speaking=st.checkbox("🎤 Live speaking: record my voice in Urdu and convert it into English narration",value=False,key="voiceover_live_speaking")
+        if live_speaking:
+            st.write("Record a short Urdu explanation using your microphone. Clipify transcribes it, translates it into English, and prepares it for the selected AI voice. Your original recording is not used as the final narrator.")
+            live_recording=st.audio_input("Record your Urdu explanation",key="voiceover_urdu_recording")
+            if live_recording and st.button("Transcribe Urdu → translate to English",type="primary",key="voiceover_translate_urdu"):
+                try:
+                    with st.spinner("Recognising Urdu speech and translating it into natural English..."):
+                        raw=client.audio.transcriptions.create(file=(live_recording.name or "urdu_recording.wav",live_recording.getvalue()),model="whisper-large-v3-turbo",language="ur",response_format="text",temperature=0)
+                        urdu_text=str(raw).strip()
+                        if not urdu_text: raise RuntimeError("No clear speech was recognised. Please record again.")
+                        translation=client.chat.completions.create(model="openai/gpt-oss-20b",messages=[{"role":"system","content":"Translate the user's Urdu speech into natural, fluent English suitable for a spoken video voiceover. Preserve all facts, names, numbers, meaning and tone. Do not add information. Return only the English translation."},{"role":"user","content":urdu_text}],temperature=0,max_tokens=1800)
+                        english_text=(translation.choices[0].message.content or "").strip()
+                        if not english_text: raise RuntimeError("Translation returned empty text.")
+                        st.session_state["voiceover_live_urdu_text"]=urdu_text
+                        st.session_state["voiceover_live_english_text"]=english_text
+                    st.success("Urdu speech transcribed and translated. Review the English script below.")
+                except Exception as exc: st.error(f"Speech translation failed: {exc}")
+            if st.session_state.get("voiceover_live_urdu_text"):
+                with st.expander("View recognised Urdu transcript"):
+                    st.write(st.session_state["voiceover_live_urdu_text"])
+            voice_script=st.text_area("English narration script (you can edit it)",value=st.session_state.get("voiceover_live_english_text",""),height=220,key="voiceover_live_english_edit",placeholder="Your translated English script will appear here.")
+            voice_language_default="English"
+            st.caption("Live Urdu mode uses an English AI narrator. Review the translation before generating the video.")
+        else:
+            voice_script=st.text_area("Paste your script / dialogue",height=220,placeholder="1: Welcome back to the channel!\n2: Today we are exploring something amazing.\n1: Let's get started.",key="voiceover_script")
+            voice_language_default=None
         st.caption("Put each spoken line on a new line. Start each line with 1:, 2:, 3: or 4: to choose its speaker. Lines without a number use Speaker 1.")
         speaker_count=st.selectbox("Number of speakers", [1,2,3,4],index=1,key="voiceover_speaker_count")
         voice_catalog={
@@ -515,7 +540,7 @@ with tab_transcript:
             "Arabic":[("Zariyah — Female","ar-SA-ZariyahNeural"),("Hamed — Male","ar-SA-HamedNeural")],
             "Spanish":[("Elvira — Female (Spain)","es-ES-ElviraNeural"),("Alvaro — Male (Spain)","es-ES-AlvaroNeural")]
         }
-        voice_language=st.selectbox("Voice language",list(voice_catalog),key="voiceover_language")
+        voice_language=st.selectbox("Voice language",list(voice_catalog),index=list(voice_catalog).index(voice_language_default) if voice_language_default else 0,key="voiceover_language")
         voice_map={}
         for si in range(1,int(speaker_count)+1):
             options=voice_catalog[voice_language]
@@ -531,6 +556,9 @@ with tab_transcript:
         else:
             source_volume=0.0
         burn_script_subs=st.checkbox("Also show this script as subtitles",value=False,key="voiceover_burn_subtitles")
+        subtitle_color=st.color_picker("Subtitle text colour","#FFFFFF",key="voiceover_subtitle_color")
+        subtitle_size=st.slider("Subtitle font size",16,48,26,key="voiceover_subtitle_size")
+        subtitle_background=st.selectbox("Subtitle background",["Black translucent box","Outline only","No background"],key="voiceover_subtitle_background")
         st.info("This uses the online Edge text-to-speech service through the edge-tts Python package. It needs an internet connection and may be rate-limited; it is not a guaranteed uptime or commercial voice API.")
         if st.button("Generate voiceover and sync to video",type="primary",disabled=not voice_script.strip(),key="voiceover_generate"):
             try:
@@ -592,8 +620,11 @@ with tab_transcript:
                         srt=work/"voiceover_script.srt"
                         srt.write_text("\n".join(subtitle_rows),encoding="utf-8")
                         sub_path=srt.as_posix().replace(":","\\\\:")
+                        ass_color="&H00"+subtitle_color.lstrip("#")[4:6]+subtitle_color.lstrip("#")[2:4]+subtitle_color.lstrip("#")[0:2]
+                        box_style="BackColour=&H99000000,BorderStyle=3,Outline=0" if subtitle_background=="Black translucent box" else ("BackColour=&H00000000,BorderStyle=1,Outline=2" if subtitle_background=="Outline only" else "BackColour=&H00000000,BorderStyle=1,Outline=0")
+                        style=f"FontName=DejaVu Sans,FontSize={subtitle_size},Bold=1,PrimaryColour={ass_color},{box_style},Alignment=2,MarginV=90"
                         subtitled=work/"voiceover_subtitled.mp4"
-                        ff(["-i",str(final_video),"-vf",f"subtitles='{sub_path}':force_style='FontName=DejaVu Sans,FontSize=18,Bold=1,Outline=2,Alignment=2,MarginV=90'","-c:v","libx264","-preset","veryfast","-crf","23","-c:a","copy",str(subtitled)])
+                        ff(["-i",str(final_video),"-vf",f"subtitles='{sub_path}':force_style='{style}'","-c:v","libx264","-preset","veryfast","-crf","23","-c:a","copy",str(subtitled)])
                         final_video=subtitled
                     final_bytes=final_video.read_bytes()
                     st.success(f"Voiceover created. Script narration: {cursor:.1f}s · Final video: {final_duration:.1f}s · Speakers: {speaker_count}")
