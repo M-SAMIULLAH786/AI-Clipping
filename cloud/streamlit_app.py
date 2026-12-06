@@ -73,9 +73,12 @@ def transcribe_audio(client: Groq, audio_path: Path, lang: str) -> list[dict]:
                 temperature=0,
             )
         for item in (getattr(result, "segments", None) or []):
-            start = float(item.get("start", 0)) + offset
-            end = float(item.get("end", start)) + offset
-            text = str(item.get("text", "")).strip()
+            # Groq SDK versions may expose segments as model objects or dictionaries.
+            def field(name: str, default=None):
+                return item.get(name, default) if isinstance(item, dict) else getattr(item, name, default)
+            start = float(field("start", 0)) + offset
+            end = float(field("end", start)) + offset
+            text = str(field("text", "")).strip()
             if text and end > start:
                 all_segments.append({"start": start, "end": end, "text": text})
         offset += part_duration
