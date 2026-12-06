@@ -814,9 +814,19 @@ with tab_trailer:
                             messages=[{"role":"user","content":human_prompt}],temperature=0.2,max_tokens=2200)
                     raw=(response.choices[0].message.content or "").strip()
                     raw=raw.replace(chr(96)*3+"json","").replace(chr(96)*3,"").strip()
-                    review=json.loads(raw)
+                    # Models can occasionally return an empty response or surround JSON with prose.
+                    # Parse the JSON object safely instead of failing the entire trailer job.
+                    review={}
+                    try:
+                        review=json.loads(raw) if raw else {}
+                    except json.JSONDecodeError:
+                        first,last=raw.find("{"),raw.rfind("}")
+                        if first>=0 and last>first:
+                            try: review=json.loads(raw[first:last+1])
+                            except json.JSONDecodeError: review={}
+                    if not isinstance(review,dict): review={}
                     chosen=[]
-                    for item in review.get("moments",[]):
+                    for item in (review.get("moments",[]) or []):
                         try:
                             start=max(0.0,float(item.get("start",0)))
                             end=min(total,float(item.get("end",0)))
@@ -843,9 +853,51 @@ with tab_trailer:
                         if all(moment["end"]<=kept["start"] or moment["start"]>=kept["end"] for kept in distinct):
                             distinct.append(moment)
                     chosen=sorted(distinct,key=lambda z:z.get("sequence_order",999))
+                    # Reliable fallback: if the model response is empty, malformed, or too strict,
+                    # build distinct sentence-aware candidates from Whisper's real speech segments.
                     if len(chosen)<2:
-                        raise RuntimeError("The AI editor could not identify at least two strong, distinct moments. Try a longer video with more meaningful speech.")
-                    mode="Human-editor style semantic review (variable, sentence-aware cuts)"
+                        candidates=[]
+                        bucket=[]
+                        bucket_start=None
+                        for seg in segs:
+                            text_part=str(seg.get("text","")).strip()
+                            if not text_part: continue
+                            if bucket_start is None: bucket_start=float(seg["start"])
+                            bucket.append(seg)
+                            span=float(seg["end"])-bucket_start
+                            if span>=7 or (span>=4 and text_part.endswith((".", "!", "?", "。", "؟"))):
+                                joined=" ".join(str(x.get("text","")).strip() for x in bucket).strip()
+                                if joined and float(bucket[-1]["end"])-bucket_start>=4:
+                                    words=joined.lower().split()
+                                    signal=sum(1 for w in words if w.strip(".,!?") in {"because","but","so","important","remember","learn","discover","first","finally","problem","solution","why","how","best","never","always","actually","مگر","کیونکہ","لیکن","اہم","کیسے"})
+                                    candidates.append({"start":max(0.0,bucket_start),"end":min(total,float(bucket[-1]["end"])),
+                                        "ai_score":min(90,45+signal*5+min(len(words),35)),
+                                        "category":"Speech highlight","title":"Key moment",
+                                        "reason":"Automatically selected from a complete spoken passage because AI moment analysis was unavailable or too restrictive.",
+                                        "weakness":"","sequence_order":len(candidates)+1,"narrative_role":"story beat","text":joined})
+                                bucket=[]; bucket_start=None
+                        if bucket and float(bucket[-1]["end"])-bucket_start>=4:
+                            joined=" ".join(str(x.get("text","")).strip() for x in bucket).strip()
+                            candidates.append({"start":max(0.0,bucket_start),"end":min(total,float(bucket[-1]["end"])),
+                                "ai_score":50,"category":"Speech highlight","title":"Key moment",
+                                "reason":"Automatically selected from a complete spoken passage.",
+                                "weakness":"","sequence_order":len(candidates)+1,"narrative_role":"story beat","text":joined})
+                        candidates=sorted(candidates,key=lambda z:z["ai_score"],reverse=True)
+                        fallback=[]
+                        for item in candidates:
+                            if all(item["end"]<=kept["start"] or item["start"]>=kept["end"] for kept in fallback):
+                                fallback.append(item)
+                            if len(fallback)>=max(2,wanted): break
+                        if len(fallback)>=2:
+                            chosen=sorted(fallback,key=lambda z:z["start"])
+                            review.setdefault("overall_summary","The trailer was assembled from distinct speech passages because the AI moment response was unavailable or incomplete.")
+                            review.setdefault("main_topics",[])
+                            review.setdefault("audience","General audience")
+                            mode="Automatic speech-highlight fallback (sentence-aware cuts)"
+                        else:
+                            raise RuntimeError("Not enough separate speech passages were detected to build a trailer. Try a longer video with more speech.")
+                    else:
+                        mode="Human-editor style semantic review (variable, sentence-aware cuts)"
                     transcript=" ".join(x["text"] for x in segs)[:6500]
                     st.markdown("#### 🧠 AI editor's understanding")
                     st.write(review.get("overall_summary",""))
@@ -925,7 +977,7 @@ with tab3:
     try:
         topics,url=trends(region[-3:-1]); ideas=trend_tags(topics)
         st.write("   ".join(ideas))
-        st.dataframe([{"Trending search topic":a,"Hashtag idea":b} for a,b in zip(topics,ideas)],use_container_width=True,hide_index=True)
+        st.dataframe([{"Trending search topic":a,"Hashtag idea":b} for a,b in zip(topics,ideas)],width="stretch",hide_index=True)
         st.markdown(f"[Open trend feed]({url})")
     except Exception: st.warning("Trend feed temporarily unavailable; AI-generated tags are still available.")
 
