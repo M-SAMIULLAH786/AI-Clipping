@@ -240,7 +240,19 @@ with tab2:
                 music_volume=st.slider("Background music volume (%)",0,200,60,5,key="quick_music_volume")/100
                 if not mute_original:
                     original_volume=st.slider("Original video volume (%)",0,200,70,5,key="quick_original_volume")/100
+                st.markdown("**Equalizer & sound enhancement**")
+                music_bass=st.slider("Background music bass boost (dB)",-12.0,12.0,0.0,0.5,key="quick_music_bass")
+                music_treble=st.slider("Background music treble (dB)",-12.0,12.0,0.0,0.5,key="quick_music_treble")
+                music_mid=st.slider("Background music presence / clarity (dB)",-12.0,12.0,0.0,0.5,key="quick_music_mid")
+                if not mute_original:
+                    original_bass=st.slider("Original audio bass (dB)",-12.0,12.0,0.0,0.5,key="quick_original_bass")
+                    original_treble=st.slider("Original audio treble (dB)",-12.0,12.0,0.0,0.5,key="quick_original_treble")
+                else:
+                    original_bass=original_treble=0.0
+                compressor=st.checkbox("Enable audio compressor (even out loud and quiet parts)",value=False,key="quick_audio_compressor")
+                normalize=st.checkbox("Normalize final audio loudness",value=False,key="quick_audio_normalize")
                 loop_music=st.checkbox("Loop short music to fill the video",True,key="quick_loop_music")
+                fade_in=st.slider("Music fade-in (seconds)",0.0,5.0,0.0,0.5,key="quick_music_fade_in")
                 fade_out=st.slider("Music fade-out (seconds)",0.0,5.0,0.5,0.5,key="quick_music_fade")
             elif not mute_original:
                 original_volume=st.slider("Original video volume (%)",0,200,100,5,key="quick_original_only_volume")/100
@@ -321,23 +333,32 @@ with tab2:
                     args+=["-filter_complex"]
                     filters=["[0:v]"+",".join(vf)+",format=yuv420p[v]"]
                     audio_maps=[]
-                    if not mute_original:
-                        filters.append(f"[0:a:0]atempo={speed},volume={original_volume}[orig]")
+                    audio_probe=subprocess.run(["ffprobe","-v","error","-select_streams","a:0","-show_entries","stream=index","-of","csv=p=0",str(video)],capture_output=True,text=True)
+                    source_has_audio=audio_probe.returncode==0 and bool(audio_probe.stdout.strip())
+                    if not mute_original and source_has_audio and original_volume>0:
+                        original_filter=f"[0:a:0]atempo={speed},volume={original_volume},bass=g={original_bass}:f=100,treble=g={original_treble}:f=5000,atrim=duration={output_seconds:.4f},asetpts=PTS-STARTPTS"
+                        if compressor: original_filter+=",acompressor=threshold=0.125:ratio=3:attack=20:release=250"
+                        filters.append(original_filter+"[orig]")
                         audio_maps.append("[orig]")
                     if add_audio:
-                        music_filter=f"[1:a:0]volume={music_volume},atrim=duration={output_seconds:.4f},asetpts=PTS-STARTPTS"
+                        music_filter=f"[1:a:0]volume={music_volume},bass=g={music_bass}:f=100,treble=g={music_treble}:f=5000,equalizer=f=2500:t=q:w=1:g={music_mid},atrim=duration={output_seconds:.4f},asetpts=PTS-STARTPTS"
+                        if fade_in>0: music_filter+=f",afade=t=in:st=0:d={min(fade_in,output_seconds):.4f}"
                         if fade_out>0:
                             fade_start=max(0,output_seconds-fade_out)
                             music_filter+=f",afade=t=out:st={fade_start:.4f}:d={min(fade_out,output_seconds):.4f}"
+                        if compressor: music_filter+=",acompressor=threshold=0.125:ratio=3:attack=20:release=250"
                         filters.append(music_filter+"[music]")
                         audio_maps.append("[music]")
                     if len(audio_maps)==2:
-                        filters.append("[orig][music]amix=inputs=2:duration=first:dropout_transition=0[a]")
+                        filters.append("[orig][music]amix=inputs=2:duration=longest:dropout_transition=0[a]")
                         audio_map="[a]"
                     elif audio_maps: audio_map=audio_maps[0]
                     else: audio_map=None
                     args+=[";".join(filters),"-map","[v]"]
-                    if audio_map: args+=["-map",audio_map,"-c:a","aac"]
+                    if audio_map:
+                        if normalize: filters.append(f"{audio_map}loudnorm=I=-16:TP=-1.5:LRA=11[finalaudio]"); audio_map="[finalaudio]"
+                        args[-3]= ";".join(filters)
+                        args+=[ "-map",audio_map,"-c:a","aac"]
                     else: args+=["-an"]
                     args+=["-t",f"{output_seconds:.4f}","-c:v","libx264","-preset","veryfast","-crf","23","-movflags","+faststart",str(out)]
                     ff(args)
