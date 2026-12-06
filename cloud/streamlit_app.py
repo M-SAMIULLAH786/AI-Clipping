@@ -338,7 +338,7 @@ with tab2:
                         if not subtitle_rows: raise RuntimeError("No speech was detected in the selected video section, so subtitles could not be generated.")
                         subtitle_file=work/"quick_editor_subtitles.srt"
                         subtitle_file.write_text("\n".join(subtitle_rows),encoding="utf-8")
-                        subtitle_path=subtitle_file.as_posix().replace(":","\\\\:").replace("'","\\\\'")
+                        subtitle_path=subtitle_file.as_posix().replace(":","\\:").replace("'","\\'")
                         vf.append(f"subtitles='{subtitle_path}':force_style='FontName=DejaVu Sans,FontSize=18,Bold=1,Outline=2,Alignment=2,MarginV=90'")
                     def add_textfile(text_value,filename):
                         p=work/filename; p.write_text(text_value,encoding="utf-8"); return p.as_posix()
@@ -827,7 +827,7 @@ with tab_trailer:
                         cards=work/"trailer_cards.srt"
                         hook_text=str(copy.get("hook","The moments you need to hear")).replace("\\n"," ").strip()
                         closing_text=str(copy.get("closing_line",trailer_cta or "Follow for more")).replace("\\n"," ").strip()
-                        cards.write_text("\\n".join(["1",f"{srtstamp(0)} --> {srtstamp(min(2.8,montage_duration))}",hook_text,"","2",f"{srtstamp(max(0,montage_duration-2.8))} --> {srtstamp(montage_duration)}",closing_text,""]),encoding="utf-8")
+                        cards.write_text("\n".join(["1",f"{srtstamp(0)} --> {srtstamp(min(2.8,montage_duration))}",hook_text,"","2",f"{srtstamp(max(0,montage_duration-2.8))} --> {srtstamp(montage_duration)}",closing_text,""]),encoding="utf-8")
                         carded=work/"montage_with_hook.mp4"
                         card_sub=cards.as_posix().replace(":","\\\\:").replace("'","\\\\'")
                         ff(["-i",str(silent),"-vf",f"subtitles='{card_sub}':force_style='FontName=DejaVu Sans,FontSize=24,Bold=1,Outline=3,Alignment=5,MarginV=0'","-c:v","libx264","-preset","veryfast","-crf","23","-c:a","copy",str(carded)])
