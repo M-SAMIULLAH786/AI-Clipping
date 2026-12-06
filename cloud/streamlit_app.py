@@ -128,6 +128,57 @@ def rank(segs,total,client=None,target_count=None,target_length=None):
 def srtstamp(v):
     ms=int(v*1000); h,ms=divmod(ms,3600000); m,ms=divmod(ms,60000); s,ms=divmod(ms,1000)
     return f"{h:02}:{m:02}:{s:02},{ms:03}"
+def music_energy_moments(video,total,target_length,target_count):
+    """Choose distinct high-energy sections for music-led videos without treating lyrics as dialogue."""
+    import array, math
+    exe=shutil.which("ffmpeg")
+    if not exe: raise RuntimeError("FFmpeg is missing.")
+    p=subprocess.run([exe,"-hide_banner","-loglevel","error","-i",str(video),"-vn","-ac","1","-ar","8000","-f","s16le","-"],capture_output=True)
+    if p.returncode or not p.stdout:
+        raise RuntimeError("Could not analyse the video's audio energy.")
+    samples=array.array("h"); samples.frombytes(p.stdout)
+    rate=8000
+    one_sec=max(1,rate)
+    energy=[]
+    for i in range(0,len(samples),one_sec):
+        chunk=samples[i:i+one_sec]
+        if not chunk: break
+        energy.append(math.sqrt(sum(float(v)*v for v in chunk)/len(chunk)))
+    clip_len=max(6.0,min(14.0,float(target_length)/max(2,target_count)))
+    clip_len=min(clip_len,max(6.0,total/max(2,target_count)))
+    span=max(1,int(clip_len))
+    candidates=[]
+    step=max(1,int(clip_len//3))
+    for start in range(0,max(1,int(total-clip_len)+1),step):
+        end=min(total,start+clip_len)
+        a=max(0,int(start)); b=min(len(energy),int(math.ceil(end)))
+        values=energy[a:b]
+        if not values: continue
+        score=sum(values)/len(values)
+        candidates.append({"start":float(start),"end":float(end),"energy_score":score})
+    candidates.sort(key=lambda x:x["energy_score"],reverse=True)
+    selected=[]
+    for item in candidates:
+        if all(item["end"]<=old["start"] or item["start"]>=old["end"] for old in selected):
+            selected.append(item)
+        if len(selected)>=target_count: break
+    if not selected:
+        selected=[{"start":0.0,"end":min(total,clip_len),"energy_score":0.0}]
+    return sorted(selected,key=lambda x:x["start"])
+
+def looks_like_lyrics(segs):
+    """Conservative signal for repeated sung/lyrical transcript, not a definitive music classifier."""
+    import re
+    texts=[re.sub(r"[^a-z0-9 ]"," ",str(x.get("text","")).lower()).strip() for x in segs]
+    texts=[re.sub(r"\\s+"," ",x) for x in texts if x]
+    if len(texts)<4: return False
+    normalized=[x for x in texts if len(x.split())>=2]
+    if len(normalized)<4: return False
+    repeated=sum(1 for x in normalized if normalized.count(x)>1)/len(normalized)
+    tokens=" ".join(normalized).split()
+    unique=len(set(tokens))/max(1,len(tokens))
+    return repeated>=0.30 or (len(tokens)>=35 and unique<0.42)
+
 def render(video,x,segs,out,work,ratio,burn):
     srt=work/"captions.srt"; rows=[]; n=1
     for z in segs:
@@ -805,7 +856,7 @@ with tab_trailer:
                         "Do not take consecutive moments that repeat the same point. Avoid greetings, filler, false starts, dead air and sentences that begin or end mid-thought. "
                         "Choose variable-length moments, normally 5-25 seconds, with boundaries aligned to complete spoken thoughts. "
                         "A moment may be longer when context is necessary. Do not force the requested total duration by adding weak clips. "
-                        "Return JSON only with keys: overall_summary (2 sentences), main_topics (array), audience (string), moments (array). "
+                        "Return JSON only with keys: content_type (spoken_interview|song_or_music|other), overall_summary (2 sentences), main_topics (array), audience (string), moments (array). "
                         "Each moments item must contain start (seconds), end (seconds), importance (1-100), type (e.g. insight/story/opinion/how-to/emotional/payoff), title (short), reason (explain why a human editor would keep it), context_note (what viewers need to understand), sequence_order (integer), and narrative_role (cold_open/context/build/payoff/ending). "
                         f"Select up to {wanted} distinct best moments with a combined duration near {trailer_length} seconds where possible. "
                         "After choosing, design a mini-story: order moments for viewer impact, not necessarily source chronology. Prefer a compelling cold open, enough context, rising interest and a satisfying payoff. Preserve factual meaning and never make the story misleading. Never invent details or infer visual events from transcript. Timestamped transcript:\\n"+transcript_payload)
@@ -825,8 +876,23 @@ with tab_trailer:
                             try: review=json.loads(raw[first:last+1])
                             except json.JSONDecodeError: review={}
                     if not isinstance(review,dict): review={}
+                    # Detect song/lyric transcripts before selecting spoken-content highlights.
+                    # Repeated chorus/verse lines are not valid podcast moments.
+                    content_type=str(review.get("content_type","")).lower()
+                    music_mode=(content_type in {"song_or_music","music","song","lyrics"} or looks_like_lyrics(segs))
                     chosen=[]
-                    for item in (review.get("moments",[]) or []):
+                    if music_mode:
+                        music_picks=music_energy_moments(src,total,trailer_length,wanted)
+                        for idx,item in enumerate(music_picks,1):
+                            chosen.append({"start":round(item["start"],2),"end":round(item["end"],2),
+                                "ai_score":max(1,min(100,int(45+min(55,item["energy_score"]/500)))),
+                                "category":"Music highlight","title":f"Music section {idx}",
+                                "reason":"Selected from the strongest audio-energy section; repeated lyrics are not treated as spoken highlights.",
+                                "weakness":"","sequence_order":idx,"narrative_role":"music highlight","text":""})
+                        review["overall_summary"]="This appears to be a song or music-led video. The trailer uses distinct high-energy sections rather than analysing repeated lyrics as dialogue."
+                        review["main_topics"]=["Music","Audio energy"]
+                        review["audience"]="Music listeners"
+                    for item in ([] if music_mode else (review.get("moments",[]) or [])):
                         try:
                             start=max(0.0,float(item.get("start",0)))
                             end=min(total,float(item.get("end",0)))
@@ -853,9 +919,12 @@ with tab_trailer:
                         if all(moment["end"]<=kept["start"] or moment["start"]>=kept["end"] for kept in distinct):
                             distinct.append(moment)
                     chosen=sorted(distinct,key=lambda z:z.get("sequence_order",999))
+                    if music_mode:
+                        chosen=sorted(chosen,key=lambda z:z["start"])
+                        mode="Music-aware edit (distinct high-energy sections; no lyric captions)"
                     # Reliable fallback: if the model response is empty, malformed, or too strict,
                     # build distinct sentence-aware candidates from Whisper's real speech segments.
-                    if len(chosen)<2:
+                    if not music_mode and len(chosen)<2:
                         candidates=[]
                         bucket=[]
                         bucket_start=None
@@ -873,14 +942,14 @@ with tab_trailer:
                                     candidates.append({"start":max(0.0,bucket_start),"end":min(total,float(bucket[-1]["end"])),
                                         "ai_score":min(90,45+signal*5+min(len(words),35)),
                                         "category":"Speech highlight","title":"Key moment",
-                                        "reason":"Automatically selected from a complete spoken passage because AI moment analysis was unavailable or too restrictive.",
+                                        "reason":"Selected from a distinct complete speech passage by the automatic speech-highlight fallback.",
                                         "weakness":"","sequence_order":len(candidates)+1,"narrative_role":"story beat","text":joined})
                                 bucket=[]; bucket_start=None
                         if bucket and float(bucket[-1]["end"])-bucket_start>=4:
                             joined=" ".join(str(x.get("text","")).strip() for x in bucket).strip()
                             candidates.append({"start":max(0.0,bucket_start),"end":min(total,float(bucket[-1]["end"])),
                                 "ai_score":50,"category":"Speech highlight","title":"Key moment",
-                                "reason":"Automatically selected from a complete spoken passage.",
+                                "reason":"Selected from a distinct complete speech passage by the automatic speech-highlight fallback.",
                                 "weakness":"","sequence_order":len(candidates)+1,"narrative_role":"story beat","text":joined})
                         candidates=sorted(candidates,key=lambda z:z["ai_score"],reverse=True)
                         fallback=[]
@@ -896,7 +965,7 @@ with tab_trailer:
                             mode="Automatic speech-highlight fallback (sentence-aware cuts)"
                         else:
                             raise RuntimeError("Not enough separate speech passages were detected to build a trailer. Try a longer video with more speech.")
-                    else:
+                    elif not music_mode:
                         mode="Human-editor style semantic review (variable, sentence-aware cuts)"
                     transcript=" ".join(x["text"] for x in segs)[:6500]
                     st.markdown("#### 🧠 AI editor's understanding")
@@ -904,15 +973,18 @@ with tab_trailer:
                     st.write("**Main topics:**",", ".join(review.get("main_topics",[])))
                     st.write("**Likely audience:**",review.get("audience","General audience"))
                     style_instruction={"Hype & energetic":"energetic, punchy and exciting","Professional & informative":"clear, credible and professional","Curiosity & mystery":"curiosity-driven without misleading claims","Motivational":"uplifting and motivational"}[trailer_style]
-                    prompt=("Create concise trailer copy based only on this transcript. Tone: "+style_instruction+
+                    if music_mode:
+                        copy={"hook":"Feel every beat","title":"Music Highlights","closing_line":"Watch the full video"}
+                    else:
+                            prompt=("Create concise trailer copy based only on this transcript. Tone: "+style_instruction+
                         ". Return valid JSON only with keys hook (maximum 9 words), closing_line (maximum 12 words, use this CTA idea: "+trailer_cta[:100]+
                         "), title (maximum 6 words). Do not invent facts or promise results. Transcript:\n"+transcript)
-                    try:
-                        resp=client.chat.completions.create(model="openai/gpt-oss-20b",messages=[{"role":"user","content":prompt}],temperature=0.6,max_tokens=250)
-                        raw=(resp.choices[0].message.content or "").strip().replace(chr(96)*3+"json","").replace(chr(96)*3,"").strip()
-                        copy=json.loads(raw)
-                    except Exception:
-                        copy={"hook":"The moments you need to hear","title":"A short worth watching","closing_line":trailer_cta or "Follow for more"}
+                        try:
+                            resp=client.chat.completions.create(model="openai/gpt-oss-20b",messages=[{"role":"user","content":prompt}],temperature=0.6,max_tokens=250)
+                            raw=(resp.choices[0].message.content or "").strip().replace(chr(96)*3+"json","").replace(chr(96)*3,"").strip()
+                            copy=json.loads(raw)
+                        except Exception:
+                            copy={"hook":"The moments you need to hear","title":"A short worth watching","closing_line":trailer_cta or "Follow for more"}
                     st.markdown("### Your AI trailer concept")
                     st.markdown("**"+str(copy.get("title","Your Trailer"))+"**")
                     st.write("Opening hook:",str(copy.get("hook",""))," | Closing:",str(copy.get("closing_line","")))
