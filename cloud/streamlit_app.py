@@ -380,11 +380,11 @@ with tab4:
 | Subtitle burn-in | Included, static style |
 | AI titles, descriptions, hashtags and tags | Included |
 | Trending discovery | Google Trends RSS-derived ideas, not platform rankings |
-| Trim, speed, colour and text overlay | Lightweight single-clip editor |
+| Trim, speed, colour, timed text and persistent channel branding | Quick Editor with timed message rows, watermark/title placement and optional background box |
 | Multi-clip timeline, split, undo/redo and timed text overlays | Included as a lightweight sequential timeline |
 | Face/body tracking and dual-speaker split | Original face tracker exists; cloud integration still needs testing |
 | Animated caption presets and karaoke captions | Included in Timeline Editor using the original ASS CaptionStyler |
-| Background music | User-uploaded music mix included; bundled song library not ported |
+| Background music and copyright controls | User-uploaded licensed music, mute/keep/replace controls and rights reminder; no automatic copyright-clearance guarantee |
 | Kokoro narration | Not included in free cloud build |
 | OBS/RTMP live clipping | Not supported on Streamlit Community Cloud |
 | YouTube/Twitch/Kick imports, Clippy and upscaler | Not included |
