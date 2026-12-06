@@ -32,6 +32,22 @@ def dur(p):
     r=subprocess.run(["ffprobe","-v","error","-show_entries","format=duration","-of","default=noprint_wrappers=1:nokey=1",str(p)],capture_output=True,text=True)
     if r.returncode: raise RuntimeError("Invalid video.")
     return float(r.stdout.strip())
+def detect_silence(video,threshold_db=-35,min_silence=0.7):
+    """Return silence intervals from FFmpeg silencedetect."""
+    exe=shutil.which("ffmpeg")
+    if not exe: raise RuntimeError("FFmpeg is missing.")
+    p=subprocess.run([exe,"-hide_banner","-i",str(video),"-af",f"silencedetect=noise={threshold_db}dB:d={min_silence}","-f","null","-"],capture_output=True,text=True)
+    log=(p.stderr or "")+"\n"+(p.stdout or "")
+    starts=[]; intervals=[]
+    for line in log.splitlines():
+        m=re.search(r"silence_start:\s*([0-9.]+)",line)
+        if m: starts.append(float(m.group(1)))
+        m=re.search(r"silence_end:\s*([0-9.]+)",line)
+        if m and starts:
+            a=starts.pop(0); b=float(m.group(1))
+            if b>a: intervals.append((a,b))
+    return intervals
+
 def transcribe(client,video,work,language=None):
     audio=work/"audio.mp3"; ff(["-i",str(video),"-vn","-ac","1","-ar","16000","-b:a","48k",str(audio)])
     folder=work/"chunks"; folder.mkdir(); ff(["-i",str(audio),"-f","segment","-segment_time","480","-c","copy",str(folder/"p_%03d.mp3")])
@@ -134,7 +150,7 @@ try: api=st.secrets["GROQ_API_KEY"]
 except Exception:
     st.error("Add GROQ_API_KEY in Streamlit Settings → Secrets."); st.code('GROQ_API_KEY = "gsk_your_key_here"'); st.stop()
 client=Groq(api_key=api)
-tab1,tab2,tab_transcript,tab3,tab5,tab4=st.tabs(["Create Clips","Quick Editor","Add Transcript","Hashtag Studio","Timeline Editor","Feature Map"])
+tab1,tab2,tab_smartcut,tab_transcript,tab3,tab5,tab4=st.tabs(["Create Clips","Quick Editor","AI Smart Cut","Add Transcript","Hashtag Studio","Timeline Editor","Feature Map"])
 with tab1:
     ratio=st.selectbox("Output ratio",["9:16","1:1","4:5","16:9"])
     burn=st.checkbox("Burn subtitles",True)
@@ -390,6 +406,62 @@ with tab2:
                     ff(args)
                     data=out.read_bytes(); st.video(data); st.download_button("Download edited clip",data,file_name="clipify_edited.mp4",mime="video/mp4")
                 except Exception as e: st.error(f"Edit failed: {e}")
+with tab_smartcut:
+    st.subheader("✂️ AI Smart Cut — Silence & Pause Remover")
+    st.caption("Find long silent gaps in your video, review the suggested cuts, and export a tighter version.")
+    smart_video=st.file_uploader("Upload a video",type=["mp4","mov","mkv","webm","avi","m4v"],key="smartcut_video")
+    if smart_video:
+        st.video(smart_video)
+        threshold=st.slider("Silence sensitivity (dB)",-60,-20,-35,1,key="smartcut_threshold")
+        min_silence=st.slider("Only detect silence longer than (seconds)",0.3,3.0,0.8,0.1,key="smartcut_min_silence")
+        keep_pad=st.slider("Keep a little silence around each cut (seconds)",0.0,0.5,0.12,0.02,key="smartcut_padding")
+        if st.button("Detect silent sections",type="primary",key="smartcut_detect"):
+            try:
+                with tempfile.TemporaryDirectory() as td:
+                    work=Path(td); source=work/Path(smart_video.name).name; source.write_bytes(smart_video.getvalue())
+                    total=dur(source)
+                    if total>1800: raise RuntimeError("For the free cloud editor, use videos up to 30 minutes.")
+                    silences=detect_silence(source,threshold,min_silence)
+                    kept=[]; cursor=0.0
+                    for sa,sb in silences:
+                        ka=max(0.0,sa-keep_pad); kb=min(total,sb+keep_pad)
+                        if ka>cursor+0.08: kept.append((cursor,ka))
+                        cursor=max(cursor,kb)
+                    if total>cursor+0.08: kept.append((cursor,total))
+                    removed=sum(max(0,min(total,b)-max(0,a)) for a,b in silences)
+                    st.session_state["smartcut_result"]={"name":smart_video.name,"bytes":smart_video.getvalue(),"kept":kept,"silences":silences,"duration":total,"removed":removed,"threshold":threshold,"min_silence":min_silence,"padding":keep_pad}
+            except Exception as exc: st.error(f"Silence detection failed: {exc}")
+        result=st.session_state.get("smartcut_result")
+        if result and result.get("name")==smart_video.name:
+            st.write(f"Detected **{len(result['silences'])}** silent section(s). Estimated silence duration: **{sum(b-a for a,b in result['silences']):.1f}s**.")
+            if result["silences"]:
+                with st.expander("Review detected silent sections"):
+                    for i,(sa,sb) in enumerate(result["silences"],1): st.write(f"{i}. {sa:.2f}s – {sb:.2f}s ({sb-sa:.2f}s)")
+            st.write(f"Kept sections: **{len(result['kept'])}** · Estimated removed duration: **{result['removed']:.1f}s**")
+            if not result["kept"]:
+                st.warning("No usable video sections remain. Try a less sensitive threshold or shorter minimum silence.")
+            elif st.button("Create video with silent gaps removed",type="primary",key="smartcut_render"):
+                try:
+                    with tempfile.TemporaryDirectory() as td:
+                        work=Path(td); source=work/Path(result["name"]).name; source.write_bytes(result["bytes"])
+                        parts=[]
+                        progress=st.progress(0.0,text="Cutting video...")
+                        for i,(sa,sb) in enumerate(result["kept"],1):
+                            part=work/f"part_{i:03d}.mp4"
+                            ff(["-ss",f"{sa:.4f}","-i",str(source),"-t",f"{sb-sa:.4f}","-map","0:v:0","-map","0:a?","-c:v","libx264","-preset","veryfast","-crf","23","-c:a","aac","-b:a","160k","-avoid_negative_ts","make_zero",str(part)])
+                            parts.append(part); progress.progress(i/len(result["kept"]),text=f"Rendering section {i} of {len(result['kept'])}...")
+                        concat=work/"concat.txt"
+                        concat.write_text("\n".join("file '"+p.as_posix()+"'" for p in parts),encoding="utf-8")
+                        output=work/"smart_cut.mp4"
+                        ff(["-f","concat","-safe","0","-i",str(concat),"-c","copy","-movflags","+faststart",str(output)])
+                        data=output.read_bytes()
+                        st.success(f"Smart Cut complete. Original: {result['duration']:.1f}s · Export: {dur(output):.1f}s")
+                        st.video(data)
+                        st.download_button("Download Smart Cut video",data,file_name="clipify_smart_cut.mp4",mime="video/mp4",key="smartcut_download")
+                except Exception as exc: st.error(f"Smart Cut rendering failed: {exc}")
+    else:
+        st.session_state.pop("smartcut_result",None)
+
 with tab_transcript:
     st.subheader("🎙️ Add Transcript — AI Voiceover Studio")
     st.caption("Turn your written script into a multi-speaker voiceover, then sync it to your video.")
