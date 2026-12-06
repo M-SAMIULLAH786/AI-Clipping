@@ -48,7 +48,8 @@ def transcribe(client,video,work,language=None):
     return out
 def rank(segs,total,client=None,target_count=None,target_length=None):
     """AI-scored transcript candidates with a deterministic fallback."""
-    target_count=count if target_count is None else target_count\n    target_length=clip_len if target_length is None else target_length\n    hooks={"secret":2,"never":1.4,"mistake":1.8,"shocking":2,"amazing":1.2,"important":1,"best":1,"truth":1.5,"why":.8,"how":.7,"problem":1,"solution":1}
+    target_count=count if target_count is None else target_count
+    target_length=clip_len if target_length is None else target_length\n    hooks={"secret":2,"never":1.4,"mistake":1.8,"shocking":2,"amazing":1.2,"important":1,"best":1,"truth":1.5,"why":.8,"how":.7,"problem":1,"solution":1}
     candidates=[]
     for start in range(0,max(1,int(total-target_length+1)),max(6,target_length//3)):
         end=min(total,start+target_length)
@@ -99,7 +100,7 @@ def rank(segs,total,client=None,target_count=None,target_length=None):
                   "reason":"Selected using transcript keyword and density signals.",
                   "weakness":"AI review was unavailable; manually check context before posting."})
         if all(x["end"]<=y["start"] or x["start"]>=y["end"] for y in selected): selected.append(x)
-        if len(selected)>=count: break
+        if len(selected)>=target_count: break
     return sorted(selected,key=lambda z:z["start"]),analysis,"Heuristic fallback"
 def srtstamp(v):
     ms=int(v*1000); h,ms=divmod(ms,3600000); m,ms=divmod(ms,60000); s,ms=divmod(ms,1000)
