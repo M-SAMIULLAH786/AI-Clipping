@@ -179,6 +179,69 @@ def looks_like_lyrics(segs):
     unique=len(set(tokens))/max(1,len(tokens))
     return repeated>=0.30 or (len(tokens)>=35 and unique<0.42)
 
+def parse_ai_json(raw):
+    raw=(raw or "").strip().replace(chr(96)*3+"json","").replace(chr(96)*3,"").strip()
+    try: value=json.loads(raw) if raw else {}
+    except json.JSONDecodeError:
+        first,last=raw.find("{"),raw.rfind("}"); value={}
+        if first>=0 and last>first:
+            try: value=json.loads(raw[first:last+1])
+            except json.JSONDecodeError: pass
+    return value if isinstance(value,dict) else {}
+
+def human_editor_review(client,segs,total,trailer_length,wanted):
+    """Review every transcript section, then let a lead-editor pass build a coherent story."""
+    timeline=[{"start":round(float(s["start"]),2),"end":round(float(s["end"]),2),"text":str(s["text"])} for s in segs]
+    chunks=[]; current=[]; size=0
+    for item in timeline:
+        n=len(json.dumps(item,ensure_ascii=False))
+        if current and size+n>8500: chunks.append(current); current=[]; size=0
+        current.append(item); size+=n+1
+    if current: chunks.append(current)
+    evidence=[]
+    for idx,chunk in enumerate(chunks,1):
+        prompt=("Act as a senior documentary editor. Analyse this transcript section in context. Find only strong, self-contained moments: "
+            "revealing answers, useful explanations, surprising insights, clear opinions, story turns, emotional truths, practical lessons, "
+            "funny exchanges or memorable payoffs. Reject generic phrases, repeated lyrics, greetings, filler and incomplete thoughts. "
+            "Never invent quotes or events. For song lyrics/music vocals return content_type song_or_music and an empty moments array. "
+            "Return JSON: content_type, section_summary, topics, moments. Each moment: start, end, importance 1-100, type, title, "
+            "reason, context_note, quote. Use exact timestamps from this section; normally 5-25 seconds, longer only when context needs it. "
+            f"Section {idx}/{len(chunks)}. Transcript:\n"+json.dumps(chunk,ensure_ascii=False))
+        res=client.chat.completions.create(model="openai/gpt-oss-20b",messages=[{"role":"user","content":prompt}],temperature=0.15,max_tokens=1400)
+        part=parse_ai_json(res.choices[0].message.content or "")
+        evidence.append({"content_type":str(part.get("content_type","other")).lower(),
+            "section_summary":str(part.get("section_summary","")),"topics":part.get("topics",[]),
+            "moments":part.get("moments",[]) if isinstance(part.get("moments",[]),list) else []})
+    if evidence and sum(x["content_type"] in {"song_or_music","song","music","lyrics"} for x in evidence)>len(evidence)/2:
+        return {"content_type":"song_or_music","overall_summary":"This is primarily a music-led video; spoken highlight extraction is not suitable for repeated lyrics.","main_topics":["Music"],"audience":"Music listeners","moments":[]}
+    candidates=[]
+    for section in evidence:
+        for item in section["moments"]:
+            if not isinstance(item,dict): continue
+            try:
+                a=max(0.0,float(item.get("start",0))); b=min(total,float(item.get("end",0)))
+                if b-a<4 or b-a>45: continue
+                relevant=[s for s in segs if s["end"]>a and s["start"]<b]
+                if not relevant: continue
+                a=max(0.0,float(relevant[0]["start"])); b=min(total,float(relevant[-1]["end"]))
+                if b-a<4: continue
+                candidates.append({"start":round(a,2),"end":round(b,2),"importance":max(1,min(100,int(item.get("importance",50)))),
+                    "type":str(item.get("type","insight")),"title":str(item.get("title","Key moment"))[:90],
+                    "reason":str(item.get("reason",""))[:300],"context_note":str(item.get("context_note",""))[:220],
+                    "quote":str(item.get("quote",""))[:250],"text":" ".join(s["text"] for s in relevant)[:900]})
+            except (TypeError,ValueError): continue
+    prompt=("You are the lead human editor assembling a short trailer from candidates selected across the entire source video. "
+        "Compare originality, emotional impact, clarity, usefulness, story progression and duplication. Do not simply take the highest scores. "
+        "Build a strong cold open, enough context, rising interest and a satisfying payoff. Selected clips must not overlap. "
+        "Never invent events or alter meaning. Choose up to "+str(wanted)+" clips, aiming near "+str(trailer_length)+
+        " seconds without padding with weak material. Return JSON: overall_summary, main_topics, audience, moments. "
+        "Each moment must repeat exact candidate start/end and include importance,type,title,reason,context_note,sequence_order,narrative_role. "
+        "Candidates:\n"+json.dumps(candidates,ensure_ascii=False)[:18000])
+    res=client.chat.completions.create(model="openai/gpt-oss-20b",messages=[{"role":"user","content":prompt}],temperature=0.15,max_tokens=1800)
+    review=parse_ai_json(res.choices[0].message.content or "")
+    review["candidate_count"]=len(candidates); review["analysis_passes"]=len(chunks)+1
+    return review
+
 def render(video,x,segs,out,work,ratio,burn):
     srt=work/"captions.srt"; rows=[]; n=1
     for z in segs:
@@ -840,44 +903,10 @@ with tab_trailer:
                     with st.spinner("🎧 Transcribing your video and finding the strongest moments..."):
                         segs=transcribe(client,src,work,trailer_language)
                     if not segs: raise RuntimeError("No speech was detected. Try a video with clear spoken audio.")
-                    # Human-editor style analysis: understand the transcript first, then select meaningful events.
-                    # No fixed windows: each selection follows a complete thought and can have a different duration.
-                    timeline=[{"start":round(float(s["start"]),2),"end":round(float(s["end"]),2),"text":str(s["text"])} for s in segs]
-                    transcript_payload=json.dumps(timeline,ensure_ascii=False)
-                    if len(transcript_payload)>26000:
-                        stride=max(1,len(transcript_payload)//24000)
-                        transcript_payload=json.dumps(timeline[::stride],ensure_ascii=False)[:26000]
+                    # Multi-pass editor: review all transcript sections before selecting the final story.
                     wanted=3 if trailer_length<=30 else 4
-                    human_prompt=("Act as an experienced human video editor watching a full interview or podcast. "
-                        "Read the entire timestamped transcript and understand its subject, context, narrative flow and key ideas before choosing clips. "
-                        "First classify the source as spoken_interview, song_or_music, or other. Repeated sung lyrics, choruses, rhyming verses and music vocals are song_or_music, not interview dialogue. "
-                        "For song_or_music, return an empty moments array; the app will select musical sections from audio energy instead. "
-                        "Think like a human editor: what would make a viewer stop scrolling, learn something, feel something, or want to keep watching? "
-                        "Find the strongest self-contained moments: a surprising insight, meaningful answer, useful explanation, strong opinion, story payoff, turning point, emotional statement, or memorable conclusion. "
-                        "Do not select by evenly spaced timestamps, fixed 10-second windows, keyword density alone, or chronological convenience. "
-                        "Do not take consecutive moments that repeat the same point. Avoid greetings, filler, false starts, dead air and sentences that begin or end mid-thought. "
-                        "Choose variable-length moments, normally 5-25 seconds, with boundaries aligned to complete spoken thoughts. "
-                        "A moment may be longer when context is necessary. Do not force the requested total duration by adding weak clips. "
-                        "Return JSON only with keys: content_type (spoken_interview|song_or_music|other), overall_summary (2 sentences), main_topics (array), audience (string), moments (array). "
-                        "Each moments item must contain start (seconds), end (seconds), importance (1-100), type (e.g. insight/story/opinion/how-to/emotional/payoff), title (short), reason (explain why a human editor would keep it), context_note (what viewers need to understand), sequence_order (integer), and narrative_role (cold_open/context/build/payoff/ending). "
-                        f"Select up to {wanted} distinct best moments with a combined duration near {trailer_length} seconds where possible. "
-                        "After choosing, design a mini-story: order moments for viewer impact, not necessarily source chronology. Prefer a compelling cold open, enough context, rising interest and a satisfying payoff. Preserve factual meaning and never make the story misleading. Never invent details or infer visual events from transcript. Timestamped transcript:\\n"+transcript_payload)
-                    with st.spinner("🧠 AI editor is reviewing the full conversation, understanding its story, and finding the moments worth keeping..."):
-                        response=client.chat.completions.create(model="openai/gpt-oss-20b",
-                            messages=[{"role":"user","content":human_prompt}],temperature=0.2,max_tokens=2200)
-                    raw=(response.choices[0].message.content or "").strip()
-                    raw=raw.replace(chr(96)*3+"json","").replace(chr(96)*3,"").strip()
-                    # Models can occasionally return an empty response or surround JSON with prose.
-                    # Parse the JSON object safely instead of failing the entire trailer job.
-                    review={}
-                    try:
-                        review=json.loads(raw) if raw else {}
-                    except json.JSONDecodeError:
-                        first,last=raw.find("{"),raw.rfind("}")
-                        if first>=0 and last>first:
-                            try: review=json.loads(raw[first:last+1])
-                            except json.JSONDecodeError: review={}
-                    if not isinstance(review,dict): review={}
+                    with st.spinner("🧠 Human editor is reviewing every section and comparing the strongest moments..."):
+                        review=human_editor_review(client,segs,total,trailer_length,wanted)
                     # Detect song/lyric transcripts before selecting spoken-content highlights.
                     # Repeated chorus/verse lines are not valid podcast moments.
                     content_type=str(review.get("content_type","")).lower()
@@ -974,6 +1003,7 @@ with tab_trailer:
                     st.write(review.get("overall_summary",""))
                     st.write("**Main topics:**",", ".join(review.get("main_topics",[])))
                     st.write("**Likely audience:**",review.get("audience","General audience"))
+                    if review.get("analysis_passes"): st.caption(f"Editorial analysis: {review['analysis_passes']} passes · {review.get('candidate_count',0)} candidate moments compared across the full transcript")
                     style_instruction={"Hype & energetic":"energetic, punchy and exciting","Professional & informative":"clear, credible and professional","Curiosity & mystery":"curiosity-driven without misleading claims","Motivational":"uplifting and motivational"}[trailer_style]
                     if music_mode:
                         copy={"hook":"Feel every beat","title":"Music Highlights","closing_line":"Watch the full video"}
@@ -990,7 +1020,7 @@ with tab_trailer:
                     st.markdown("### Your AI trailer concept")
                     st.markdown("**"+str(copy.get("title","Your Trailer"))+"**")
                     st.write("Opening hook:",str(copy.get("hook",""))," | Closing:",str(copy.get("closing_line","")))
-                    st.caption("Moment selection: "+mode+" · Variable-length cuts, arranged into an AI-designed mini-story rather than simply chronological order.")
+                    st.caption("Moment selection: "+mode+" · Multi-pass editorial review compares context, story value, distinctness and pacing across the full transcript.")
                     st.write("**Selected moments**")
                     for i,x in enumerate(chosen,1):
                         st.write(f"{i}. {x['start']:.1f}s – {x['end']:.1f}s · "+str(x.get("title","Highlight")))
