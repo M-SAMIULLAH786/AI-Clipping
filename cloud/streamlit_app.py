@@ -462,7 +462,7 @@ with tab_transcript:
                     else:
                         final_duration=max(voice_duration,cursor)
                     concat_file=work/"voice_concat.txt"
-                    concat_file.write_text("\\n".join("file '"+p.as_posix()+"'" for p in audio_parts),encoding="utf-8")
+                    concat_file.write_text("\n".join("file '"+p.as_posix()+"'" for p in audio_parts),encoding="utf-8")
                     narration=work/"narration.mp3"
                     ff(["-f","concat","-safe","0","-i",str(concat_file),"-c:a","libmp3lame","-q:a","3",str(narration)])
                     final_video=work/"voiceover_video.mp4"
@@ -482,7 +482,7 @@ with tab_transcript:
                     ff(video_args+audio_map+["-c:v","libx264","-preset","veryfast","-crf","23","-c:a","aac","-b:a","160k","-movflags","+faststart",str(final_video)])
                     if burn_script_subs:
                         srt=work/"voiceover_script.srt"
-                        srt.write_text("\\n".join(subtitle_rows),encoding="utf-8")
+                        srt.write_text("\n".join(subtitle_rows),encoding="utf-8")
                         sub_path=srt.as_posix().replace(":","\\\\:")
                         subtitled=work/"voiceover_subtitled.mp4"
                         ff(["-i",str(final_video),"-vf",f"subtitles='{sub_path}':force_style='FontName=DejaVu Sans,FontSize=18,Bold=1,Outline=2,Alignment=2,MarginV=90'","-c:v","libx264","-preset","veryfast","-crf","23","-c:a","copy",str(subtitled)])
