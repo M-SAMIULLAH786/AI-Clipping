@@ -806,9 +806,9 @@ with tab_trailer:
                         "Choose variable-length moments, normally 5-25 seconds, with boundaries aligned to complete spoken thoughts. "
                         "A moment may be longer when context is necessary. Do not force the requested total duration by adding weak clips. "
                         "Return JSON only with keys: overall_summary (2 sentences), main_topics (array), audience (string), moments (array). "
-                        "Each moments item must contain start (seconds), end (seconds), importance (1-100), type (e.g. insight/story/opinion/how-to/emotional/payoff), title (short), reason (explain why a human editor would keep it), and context_note (what viewers need to understand). "
+                        "Each moments item must contain start (seconds), end (seconds), importance (1-100), type (e.g. insight/story/opinion/how-to/emotional/payoff), title (short), reason (explain why a human editor would keep it), context_note (what viewers need to understand), sequence_order (integer), and narrative_role (cold_open/context/build/payoff/ending). "
                         f"Select up to {wanted} distinct best moments with a combined duration near {trailer_length} seconds where possible. "
-                        "Never invent details or infer visual events from transcript. Timestamped transcript:\\n"+transcript_payload)
+                        "After choosing, design a mini-story: order moments for viewer impact, not necessarily source chronology. Prefer a compelling cold open, enough context, rising interest and a satisfying payoff. Preserve factual meaning and never make the story misleading. Never invent details or infer visual events from transcript. Timestamped transcript:\\n"+transcript_payload)
                     with st.spinner("🧠 AI editor is reviewing the full conversation, understanding its story, and finding the moments worth keeping..."):
                         response=client.chat.completions.create(model="openai/gpt-oss-20b",
                             messages=[{"role":"user","content":human_prompt}],temperature=0.2,max_tokens=2200)
@@ -833,6 +833,8 @@ with tab_trailer:
                                 "title":str(item.get("title","Important moment"))[:100],
                                 "reason":str(item.get("reason","Selected for its importance and context."))[:350],
                                 "weakness":str(item.get("context_note",""))[:250],
+                                "sequence_order":max(1,int(item.get("sequence_order",len(chosen)+1))),
+                                "narrative_role":str(item.get("narrative_role","story beat"))[:40],
                                 "text":" ".join(s["text"] for s in relevant)})
                         except (TypeError,ValueError): continue
                     chosen=sorted(chosen,key=lambda z:z["ai_score"],reverse=True)
@@ -840,7 +842,7 @@ with tab_trailer:
                     for moment in chosen:
                         if all(moment["end"]<=kept["start"] or moment["start"]>=kept["end"] for kept in distinct):
                             distinct.append(moment)
-                    chosen=sorted(distinct,key=lambda z:z["start"])
+                    chosen=sorted(distinct,key=lambda z:z.get("sequence_order",999))
                     if len(chosen)<2:
                         raise RuntimeError("The AI editor could not identify at least two strong, distinct moments. Try a longer video with more meaningful speech.")
                     mode="Human-editor style semantic review (variable, sentence-aware cuts)"
@@ -862,7 +864,7 @@ with tab_trailer:
                     st.markdown("### Your AI trailer concept")
                     st.markdown("**"+str(copy.get("title","Your Trailer"))+"**")
                     st.write("Opening hook:",str(copy.get("hook",""))," | Closing:",str(copy.get("closing_line","")))
-                    st.caption("Moment selection: "+mode+" · Variable-length clips selected by meaning and complete thoughts, not fixed time slices.")
+                    st.caption("Moment selection: "+mode+" · Variable-length cuts, arranged into an AI-designed mini-story rather than simply chronological order.")
                     st.write("**Selected moments**")
                     for i,x in enumerate(chosen,1):
                         st.write(f"{i}. {x['start']:.1f}s – {x['end']:.1f}s · "+str(x.get("title","Highlight")))
