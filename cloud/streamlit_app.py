@@ -125,8 +125,8 @@ def rank(segs,total,client=None,target_count=None,target_length=None):
         if all(x["end"]<=y["start"] or x["start"]>=y["end"] for y in selected): selected.append(x)
         if len(selected)>=target_count: break
     return sorted(selected,key=lambda z:z["start"]),analysis,"Heuristic fallback"
-def create_anime_avatar_frames(audio_path,work,gender,total,fps=6):
-    """Create a lightweight original anime-style avatar with audio-energy-driven mouth movement."""
+def create_anime_avatar_frames(audio_path,work,gender,total,style="Anime",fps=6):
+    """Create a lightweight illustrated avatar with audio-energy-driven mouth movement."""
     import array, math
     from PIL import Image, ImageDraw
     raw=work/"avatar_audio.pcm"
@@ -136,6 +136,7 @@ def create_anime_avatar_frames(audio_path,work,gender,total,fps=6):
     frame_count=max(1,int(math.ceil(total*fps)))
     frame_dir=work/"anime_avatar_frames"; frame_dir.mkdir()
     female=(gender=="Female")
+    anime=(style=="Anime")
     for i in range(frame_count):
         t=i/fps
         a=int(t*rate); b=min(len(samples),a+int(rate/fps))
@@ -143,38 +144,42 @@ def create_anime_avatar_frames(audio_path,work,gender,total,fps=6):
         rms=math.sqrt(sum(float(v)*v for v in chunk)/max(1,len(chunk))) if chunk else 0
         talking=rms>260
         im=Image.new("RGBA",(360,460),(0,0,0,0)); d=ImageDraw.Draw(im)
-        # shoulders and outfit
-        d.ellipse((48,310,312,540),fill=(91,92,176,255) if female else (52,111,170,255))
+        outfit=(91,92,176,255) if female else (52,111,170,255)
+        d.ellipse((48,310,312,540),fill=outfit)
         d.polygon([(132,318),(180,370),(228,318),(260,460),(100,460)],fill=(245,245,255,255))
-        # hair behind head
         hair=(55,35,75,255) if female else (35,42,65,255)
         d.ellipse((72,28,288,300),fill=hair)
         if female:
             d.polygon([(82,95),(48,320),(105,285),(120,130)],fill=hair)
             d.polygon([(278,90),(315,320),(260,290),(245,125)],fill=hair)
-        # face, neck
         d.rounded_rectangle((155,265,205,340),radius=16,fill=(245,190,160,255))
         d.ellipse((92,65,268,300),fill=(255,218,190,255))
-        # fringe
         d.pieslice((82,28,278,180),180,350,fill=hair)
-        d.polygon([(95,112),(135,65),(150,145),(177,75),(197,145),(235,72),(265,130),(255,165),(100,165)],fill=hair)
-        # eyes and brows
-        for ex in (137,223):
-            d.arc((ex-20,150,ex+20,198),180,360,fill=(55,42,55,255),width=5)
-            d.ellipse((ex-9,165,ex+9,190),fill=(35,75,115,255))
-            d.ellipse((ex-4,168,ex+2,177),fill=(255,255,255,255))
+        if anime:
+            d.polygon([(95,112),(135,65),(150,145),(177,75),(197,145),(235,72),(265,130),(255,165),(100,165)],fill=hair)
+            for ex in (137,223):
+                d.arc((ex-20,150,ex+20,198),180,360,fill=(55,42,55,255),width=5)
+                d.ellipse((ex-9,165,ex+9,190),fill=(35,75,115,255))
+                d.ellipse((ex-4,168,ex+2,177),fill=(255,255,255,255))
+            d.ellipse((108,207,137,218),fill=(255,145,145,90))
+            d.ellipse((223,207,252,218),fill=(255,145,145,90))
+        else:
+            # More natural illustrated-person proportions: smaller eyes and softer fringe.
+            d.pieslice((95,35,265,165),180,350,fill=hair)
+            for ex in (140,220):
+                d.ellipse((ex-10,165,ex+10,180),fill=(65,48,45,255))
+                d.line((ex-11,160,ex+11,160),fill=hair,width=3)
+            d.arc((112,205,145,218),190,340,fill=(230,145,135,150),width=3)
+            d.arc((215,205,248,218),190,340,fill=(230,145,135,150),width=3)
         d.arc((118,137,157,157),190,340,fill=hair,width=4)
         d.arc((203,137,242,157),190,340,fill=hair,width=4)
-        # nose and mouth: alternate open/closed mouth from narration energy
         d.ellipse((177,205,183,211),fill=(205,130,120,255))
         if talking:
-            d.ellipse((164,220,196,250),fill=(105,35,55,255))
-            d.ellipse((169,222,191,232),fill=(255,145,155,255))
+            mouth_box=(166,220,194,247) if anime else (170,222,190,242)
+            d.ellipse(mouth_box,fill=(105,35,55,255))
+            if anime: d.ellipse((169,222,191,232),fill=(255,145,155,255))
         else:
             d.arc((160,215,200,245),15,165,fill=(150,55,65,255),width=5)
-        # anime cheek highlights
-        d.ellipse((108,207,137,218),fill=(255,145,145,90))
-        d.ellipse((223,207,252,218),fill=(255,145,145,90))
         im.save(frame_dir/f"avatar_{i:06d}.png")
     return frame_dir,frame_count
 
@@ -783,11 +788,14 @@ with tab_transcript:
         subtitle_size=st.slider("Subtitle font size",16,48,26,key="voiceover_subtitle_size")
         subtitle_background=st.selectbox("Subtitle background",["Black translucent box","Outline only","No background"],key="voiceover_subtitle_background")
         st.info("This uses the online Edge text-to-speech service through the edge-tts Python package. It needs an internet connection and may be rate-limited; it is not a guaranteed uptime or commercial voice API.")
-        add_anime_avatar=st.checkbox("🎌 Enable anime speaking avatar",value=False,key="voiceover_add_anime_avatar")
+        add_anime_avatar=st.checkbox("🎭 Enable speaking avatar",value=False,key="voiceover_add_anime_avatar")
         avatar_segments=[]
         if add_anime_avatar:
-            st.caption("Choose an original anime character and the time ranges where it appears. Mouth movement follows the generated narration's audio energy (lightweight 2D animation, not phoneme-perfect lip-sync).")
-            avatar_gender=st.radio("Anime avatar",["Male","Female"],horizontal=True,key="voiceover_anime_gender")
+            st.caption("The avatar stays small in one corner. Choose an illustrated person or anime character, then set when and where it appears.")
+            avatar_style=st.radio("Avatar style",["Anime","Person"],horizontal=True,key="voiceover_avatar_style")
+            avatar_gender=st.radio("Avatar character",["Male","Female"],horizontal=True,key="voiceover_anime_gender")
+            avatar_size=st.select_slider("Avatar size",options=["Small","Medium","Large"],value="Small",key="voiceover_avatar_size")
+            avatar_width={"Small":120,"Medium":170,"Large":220}[avatar_size]
             avatar_count=st.number_input("Number of avatar timeline segments",min_value=1,max_value=5,value=1,step=1,key="voiceover_avatar_segment_count")
             for ai in range(int(avatar_count)):
                 with st.expander(f"Avatar segment {ai+1}",expanded=(ai==0)):
@@ -869,15 +877,16 @@ with tab_transcript:
                             if seg["start"]>=total_for_avatar: raise RuntimeError(f"Avatar segment {ai}: start time is beyond the final video duration ({total_for_avatar:.1f}s).")
                             seg["end"]=min(seg["end"],total_for_avatar)
                         if total_for_avatar>300: raise RuntimeError("Anime avatar rendering is limited to 5 minutes per export on free CPU hosting. Disable the avatar or shorten the video.")
-                        avatar_dir,avatar_frames=create_anime_avatar_frames(narration,work,avatar_gender,total_for_avatar,6)
+                        avatar_dir,avatar_frames=create_anime_avatar_frames(narration,work,avatar_gender,total_for_avatar,avatar_style,6)
                         avatar_input=work/"avatar_%06d.png"
                         avatar_video=work/"anime_avatar_composite.mp4"
                         n=len(avatar_segments)
                         filters=[]
+                        filters.append(f"[1:v]scale={avatar_width}:-1[avatar_scaled]")
                         if n>1:
-                            filters.append(f"[1:v]split={n}"+ "".join(f"[av{i}]" for i in range(n)))
+                            filters.append(f"[avatar_scaled]split={n}"+ "".join(f"[av{i}]" for i in range(n)))
                         for ai,seg in enumerate(avatar_segments):
-                            src=f"[av{ai}]" if n>1 else "[1:v]"
+                            src=f"[av{ai}]" if n>1 else "[avatar_scaled]"
                             dst=f"[v{ai}]"
                             x={"Bottom right":"W-w-28","Bottom left":"28","Top right":"W-w-28","Top left":"28"}[seg["corner"]]
                             y={"Bottom right":"H-h-28","Bottom left":"H-h-28","Top right":"28","Top left":"28"}[seg["corner"]]
