@@ -31,10 +31,10 @@ def dur(p):
     r=subprocess.run(["ffprobe","-v","error","-show_entries","format=duration","-of","default=noprint_wrappers=1:nokey=1",str(p)],capture_output=True,text=True)
     if r.returncode: raise RuntimeError("Invalid video.")
     return float(r.stdout.strip())
-def transcribe(client,video,work):
+def transcribe(client,video,work,language=None):
     audio=work/"audio.mp3"; ff(["-i",str(video),"-vn","-ac","1","-ar","16000","-b:a","48k",str(audio)])
     folder=work/"chunks"; folder.mkdir(); ff(["-i",str(audio),"-f","segment","-segment_time","480","-c","copy",str(folder/"p_%03d.mp3")])
-    code={"English":"en","Urdu":"ur","Hindi":"hi","Arabic":"ar","Spanish":"es","French":"fr"}.get(lang)
+    code={"English":"en","Urdu":"ur","Hindi":"hi","Arabic":"ar","Spanish":"es","French":"fr"}.get(language if language is not None else lang)
     out=[]; offset=0.0
     for part in sorted(folder.glob("p_*.mp3")):
         if part.stat().st_size>24*1024*1024: raise RuntimeError("Audio chunk too large. Use a shorter video.")
@@ -46,12 +46,12 @@ def transcribe(client,video,work):
             if t and b>a: out.append({"start":a,"end":b,"text":t})
         offset+=dur(part)
     return out
-def rank(segs,total,client=None):
+def rank(segs,total,client=None,target_count=None,target_length=None):
     """AI-scored transcript candidates with a deterministic fallback."""
-    hooks={"secret":2,"never":1.4,"mistake":1.8,"shocking":2,"amazing":1.2,"important":1,"best":1,"truth":1.5,"why":.8,"how":.7,"problem":1,"solution":1}
+    target_count=count if target_count is None else target_count\n    target_length=clip_len if target_length is None else target_length\n    hooks={"secret":2,"never":1.4,"mistake":1.8,"shocking":2,"amazing":1.2,"important":1,"best":1,"truth":1.5,"why":.8,"how":.7,"problem":1,"solution":1}
     candidates=[]
-    for start in range(0,max(1,int(total-clip_len+1)),max(6,clip_len//3)):
-        end=min(total,start+clip_len)
+    for start in range(0,max(1,int(total-target_length+1)),max(6,target_length//3)):
+        end=min(total,start+target_length)
         chosen=[x for x in segs if x["end"]>start and x["start"]<end]
         words=re.findall(r"\b[\w']+\b"," ".join(x["text"] for x in chosen).lower())
         if len(words)<10: continue
@@ -88,7 +88,7 @@ def rank(segs,total,client=None):
             selected=[]
             for x in sorted(scored,key=lambda z:z["ai_score"],reverse=True):
                 if all(x["end"]<=y["start"] or x["start"]>=y["end"] for y in selected): selected.append(x)
-                if len(selected)>=count: break
+                if len(selected)>=target_count: break
             if selected: return sorted(selected,key=lambda z:z["start"]),analysis,"Groq AI ranking"
         except Exception as exc:
             analysis["fallback_note"]="AI ranking unavailable; deterministic fallback used: "+str(exc)[:180]
@@ -174,6 +174,36 @@ with tab2:
         with tempfile.TemporaryDirectory() as td:
             work=Path(td); video=work/Path(source.name).name; video.write_bytes(source.getvalue()); total=dur(video)
             st.video(source)
+            st.markdown("### AI multi-clip generator")
+            st.caption("Create several highlight clips from this uploaded video without leaving Quick Editor.")
+            quick_count=st.slider("How many clips do you want?",1,5,2,key="quick_ai_clip_count")
+            quick_length=st.slider("Length of each clip (seconds)",15,90,35,5,key="quick_ai_clip_length")
+            quick_language=st.selectbox("Audio / transcription language",["Auto detect","English","Urdu","Hindi","Arabic","Spanish","French"],key="quick_ai_language")
+            quick_subtitles=st.checkbox("Add subtitles to the generated clips?",value=False,key="quick_ai_subtitles")
+            st.caption("Subtitles are OFF unless you turn this on. Language detection is automatic when Auto detect is selected.")
+            if st.button("Generate AI clips",type="primary",key="quick_generate_ai_clips"):
+                try:
+                    if total>1800: raise RuntimeError("Free cloud limit: 30-minute videos.")
+                    with st.spinner("Transcribing audio and finding the best highlights..."):
+                        quick_segs=transcribe(client,video,work,quick_language)
+                        if not quick_segs: raise RuntimeError("No speech was detected in this video.")
+                        quick_clips,quick_analysis,quick_engine=rank(quick_segs,total,client,target_count=quick_count,target_length=quick_length)
+                        if not quick_clips: raise RuntimeError("No suitable speech highlights were found. Try a longer clip length or another video.")
+                        st.session_state["quick_editor_transcript"]=" ".join(z["text"] for z in quick_segs)
+                        st.session_state["quick_editor_ai_analysis"]=quick_analysis
+                        st.caption(f"Highlight selection: {quick_engine}")
+                        for qi,qclip in enumerate(quick_clips,1):
+                            qout=work/f"quick_ai_clip_{qi}.mp4"
+                            render(video,qclip,quick_segs,qout,work,ratio="9:16",burn=quick_subtitles)
+                            qdata=qout.read_bytes()
+                            st.markdown(f"**Clip {qi} — {qclip['start']:.1f}s to {qclip['end']:.1f}s · Score {qclip.get('ai_score',0)}/100**")
+                            if qclip.get("title"): st.write(qclip["title"])
+                            st.video(qdata)
+                            st.download_button(f"Download AI clip {qi}",qdata,file_name=f"clipify_ai_{qi}.mp4",mime="video/mp4",key=f"quick_ai_download_{qi}")
+                except Exception as exc:
+                    st.error(f"AI clip generation failed: {exc}")
+            st.divider()
+            st.markdown("### Single-clip manual editor")
             start=st.number_input("Start seconds",0.0,float(max(0,total-.2)),0.0)
             end=st.number_input("End seconds",.2,float(total),float(total))
             ratio=st.selectbox("Aspect ratio",["9:16","1:1","4:5","16:9"],key="edit_ratio")
