@@ -778,7 +778,7 @@ with tab_trailer:
         trailer_style=st.selectbox("Trailer vibe",["Hype & energetic","Professional & informative","Curiosity & mystery","Motivational"],key="trailer_style")
         trailer_cta=st.text_input("Closing call-to-action","Follow for more",key="trailer_cta")
         trailer_music=st.file_uploader("Optional background music (you must have rights to use it)",type=["mp3","wav","m4a","aac"],key="trailer_music")
-        st.info("The AI selects moments from spoken content. It cannot verify visual events or guarantee that a teaser will go viral. For best results, use a video with clear speech.")
+        st.info("The AI reviews the transcript as a human editor would: it considers context, story flow, useful insights, memorable answers and natural sentence boundaries. It selects different-length moments instead of fixed 10-second chunks. This version analyses spoken content, not every visual detail.")
         if st.button("✨ Create my AI trailer",type="primary",key="make_trailer"):
             try:
                 with tempfile.TemporaryDirectory() as td:
@@ -789,11 +789,66 @@ with tab_trailer:
                     with st.spinner("🎧 Transcribing your video and finding the strongest moments..."):
                         segs=transcribe(client,src,work,trailer_language)
                     if not segs: raise RuntimeError("No speech was detected. Try a video with clear spoken audio.")
-                    piece_len=max(8,round(trailer_length/3))
-                    chosen,analysis,mode=rank(segs,total,client,target_count=3,target_length=piece_len)
-                    if len(chosen)<2: raise RuntimeError("Not enough distinct spoken highlights were found. Try a longer video with more speech.")
-                    chosen=chosen[:3]
+                    # Human-editor style analysis: understand the transcript first, then select meaningful events.
+                    # No fixed windows: each selection follows a complete thought and can have a different duration.
+                    timeline=[{"start":round(float(s["start"]),2),"end":round(float(s["end"]),2),"text":str(s["text"])} for s in segs]
+                    transcript_payload=json.dumps(timeline,ensure_ascii=False)
+                    if len(transcript_payload)>26000:
+                        stride=max(1,len(transcript_payload)//24000)
+                        transcript_payload=json.dumps(timeline[::stride],ensure_ascii=False)[:26000]
+                    wanted=3 if trailer_length<=30 else 4
+                    human_prompt=("Act as an experienced human video editor watching a full interview or podcast. "
+                        "Read the entire timestamped transcript and understand its subject, context, narrative flow and key ideas before choosing clips. "
+                        "Think like a human editor: what would make a viewer stop scrolling, learn something, feel something, or want to keep watching? "
+                        "Find the strongest self-contained moments: a surprising insight, meaningful answer, useful explanation, strong opinion, story payoff, turning point, emotional statement, or memorable conclusion. "
+                        "Do not select by evenly spaced timestamps, fixed 10-second windows, keyword density alone, or chronological convenience. "
+                        "Do not take consecutive moments that repeat the same point. Avoid greetings, filler, false starts, dead air and sentences that begin or end mid-thought. "
+                        "Choose variable-length moments, normally 5-25 seconds, with boundaries aligned to complete spoken thoughts. "
+                        "A moment may be longer when context is necessary. Do not force the requested total duration by adding weak clips. "
+                        "Return JSON only with keys: overall_summary (2 sentences), main_topics (array), audience (string), moments (array). "
+                        "Each moments item must contain start (seconds), end (seconds), importance (1-100), type (e.g. insight/story/opinion/how-to/emotional/payoff), title (short), reason (explain why a human editor would keep it), and context_note (what viewers need to understand). "
+                        f"Select up to {wanted} distinct best moments with a combined duration near {trailer_length} seconds where possible. "
+                        "Never invent details or infer visual events from transcript. Timestamped transcript:\\n"+transcript_payload)
+                    with st.spinner("🧠 AI editor is reviewing the full conversation, understanding its story, and finding the moments worth keeping..."):
+                        response=client.chat.completions.create(model="openai/gpt-oss-20b",
+                            messages=[{"role":"user","content":human_prompt}],temperature=0.2,max_tokens=2200)
+                    raw=(response.choices[0].message.content or "").strip()
+                    raw=raw.replace(chr(96)*3+"json","").replace(chr(96)*3,"").strip()
+                    review=json.loads(raw)
+                    chosen=[]
+                    for item in review.get("moments",[]):
+                        try:
+                            start=max(0.0,float(item.get("start",0)))
+                            end=min(total,float(item.get("end",0)))
+                            if end-start<4 or end-start>40: continue
+                            relevant=[s for s in segs if s["end"]>start and s["start"]<end]
+                            if not relevant: continue
+                            # Snap to real speech boundaries so edits do not cut words in half.
+                            start=max(0.0,float(relevant[0]["start"]))
+                            end=min(total,float(relevant[-1]["end"]))
+                            if end-start<4: continue
+                            chosen.append({"start":round(start,2),"end":round(end,2),
+                                "ai_score":max(1,min(100,int(item.get("importance",50)))),
+                                "category":str(item.get("type","Key moment")),
+                                "title":str(item.get("title","Important moment"))[:100],
+                                "reason":str(item.get("reason","Selected for its importance and context."))[:350],
+                                "weakness":str(item.get("context_note",""))[:250],
+                                "text":" ".join(s["text"] for s in relevant)})
+                        except (TypeError,ValueError): continue
+                    chosen=sorted(chosen,key=lambda z:z["ai_score"],reverse=True)
+                    distinct=[]
+                    for moment in chosen:
+                        if all(moment["end"]<=kept["start"] or moment["start"]>=kept["end"] for kept in distinct):
+                            distinct.append(moment)
+                    chosen=sorted(distinct,key=lambda z:z["start"])
+                    if len(chosen)<2:
+                        raise RuntimeError("The AI editor could not identify at least two strong, distinct moments. Try a longer video with more meaningful speech.")
+                    mode="Human-editor style semantic review (variable, sentence-aware cuts)"
                     transcript=" ".join(x["text"] for x in segs)[:6500]
+                    st.markdown("#### 🧠 AI editor's understanding")
+                    st.write(review.get("overall_summary",""))
+                    st.write("**Main topics:**",", ".join(review.get("main_topics",[])))
+                    st.write("**Likely audience:**",review.get("audience","General audience"))
                     style_instruction={"Hype & energetic":"energetic, punchy and exciting","Professional & informative":"clear, credible and professional","Curiosity & mystery":"curiosity-driven without misleading claims","Motivational":"uplifting and motivational"}[trailer_style]
                     prompt=("Create concise trailer copy based only on this transcript. Tone: "+style_instruction+
                         ". Return valid JSON only with keys hook (maximum 9 words), closing_line (maximum 12 words, use this CTA idea: "+trailer_cta[:100]+
@@ -807,7 +862,7 @@ with tab_trailer:
                     st.markdown("### Your AI trailer concept")
                     st.markdown("**"+str(copy.get("title","Your Trailer"))+"**")
                     st.write("Opening hook:",str(copy.get("hook",""))," | Closing:",str(copy.get("closing_line","")))
-                    st.caption("Moment selection: "+mode)
+                    st.caption("Moment selection: "+mode+" · Variable-length clips selected by meaning and complete thoughts, not fixed time slices.")
                     st.write("**Selected moments**")
                     for i,x in enumerate(chosen,1):
                         st.write(f"{i}. {x['start']:.1f}s – {x['end']:.1f}s · "+str(x.get("title","Highlight")))
