@@ -125,62 +125,105 @@ def rank(segs,total,client=None,target_count=None,target_length=None):
         if all(x["end"]<=y["start"] or x["start"]>=y["end"] for y in selected): selected.append(x)
         if len(selected)>=target_count: break
     return sorted(selected,key=lambda z:z["start"]),analysis,"Heuristic fallback"
-def create_anime_avatar_frames(audio_path,work,gender,total,style="Anime",fps=6):
-    """Create a lightweight illustrated avatar with audio-energy-driven mouth movement."""
+def create_anime_avatar_frames(audio_path,work,gender,total,style="Anime",fps=12):
+    """Render polished high-resolution transparent avatar frames with smoothed audio-synchronised mouth shapes."""
     import array, math
-    from PIL import Image, ImageDraw
+    from PIL import Image, ImageDraw, ImageFilter
     raw=work/"avatar_audio.pcm"
-    ff(["-i",str(audio_path),"-vn","-ac","1","-ar","8000","-f","s16le",str(raw)])
+    ff(["-i",str(audio_path),"-vn","-ac","1","-ar","16000","-f","s16le",str(raw)])
     samples=array.array("h"); samples.frombytes(raw.read_bytes())
-    rate=8000
+    rate=16000
     frame_count=max(1,int(math.ceil(total*fps)))
     frame_dir=work/"anime_avatar_frames"; frame_dir.mkdir()
     female=(gender=="Female")
     anime=(style=="Anime")
+    # Analyse the exact generated narration, using a short window and adaptive noise floor.
+    hop=max(1,int(rate/fps))
+    energy=[]
     for i in range(frame_count):
-        t=i/fps
-        a=int(t*rate); b=min(len(samples),a+int(rate/fps))
-        chunk=samples[a:b]
+        chunk=samples[i*hop:min(len(samples),(i+1)*hop)]
         rms=math.sqrt(sum(float(v)*v for v in chunk)/max(1,len(chunk))) if chunk else 0
-        talking=rms>260
-        im=Image.new("RGBA",(360,460),(0,0,0,0)); d=ImageDraw.Draw(im)
-        outfit=(91,92,176,255) if female else (52,111,170,255)
-        d.ellipse((48,310,312,540),fill=outfit)
-        d.polygon([(132,318),(180,370),(228,318),(260,460),(100,460)],fill=(245,245,255,255))
-        hair=(55,35,75,255) if female else (35,42,65,255)
-        d.ellipse((72,28,288,300),fill=hair)
+        energy.append(rms)
+    active=[v for v in energy if v>90]
+    floor=sorted(active)[max(0,int(len(active)*0.18))] if active else 90
+    peak=sorted(active)[min(len(active)-1,int(len(active)*0.82))] if active else 500
+    threshold=max(100,min(320,floor*1.45))
+    # Smooth envelope to avoid rapid mouth flicker between adjacent frames.
+    smooth=[]
+    for i in range(frame_count):
+        window=energy[max(0,i-1):min(frame_count,i+2)]
+        smooth.append(sum(window)/len(window))
+    S=3
+    W,H=360*S,460*S
+    def xy(box): return tuple(int(v*S) for v in box)
+    for i in range(frame_count):
+        rms=smooth[i]
+        strength=max(0,min(1,(rms-threshold)/max(1,peak-threshold)))
+        # A small dead-band keeps the mouth closed during silence.
+        if rms<threshold: mouth=0
+        elif strength<0.28: mouth=1
+        elif strength<0.62: mouth=2
+        else: mouth=3
+        im=Image.new("RGBA",(W,H),(0,0,0,0))
+        d=ImageDraw.Draw(im)
+        # Soft shoulder silhouette and layered clothing.
+        d.ellipse(xy((32,300,328,545)),fill=(24,28,48,255))
+        coat=(104,74,156,255) if female else (48,91,151,255)
+        d.ellipse(xy((42,305,318,555)),fill=coat)
+        d.polygon([xy((128,315)),xy((180,390)),xy((232,315)),xy((282,460)),xy((78,460))],fill=(248,247,255,255))
+        d.polygon([xy((128,315)),xy((180,390)),xy((232,315)),xy((210,460)),xy((150,460))],fill=(222,224,245,255))
+        # Hair silhouette, neck and softly shaded face.
+        hair=(47,31,69,255) if female else (30,39,62,255)
+        d.ellipse(xy((66,20,294,315)),fill=hair)
         if female:
-            d.polygon([(82,95),(48,320),(105,285),(120,130)],fill=hair)
-            d.polygon([(278,90),(315,320),(260,290),(245,125)],fill=hair)
-        d.rounded_rectangle((155,265,205,340),radius=16,fill=(245,190,160,255))
-        d.ellipse((92,65,268,300),fill=(255,218,190,255))
-        d.pieslice((82,28,278,180),180,350,fill=hair)
+            d.polygon([xy((82,100)),xy((48,340)),xy((112,300)),xy((125,125))],fill=hair)
+            d.polygon([xy((278,95)),xy((316,340)),xy((250,305)),xy((238,125))],fill=hair)
+        d.rounded_rectangle(xy((151,265,209,350)),radius=18*S,fill=(220,151,132,255))
+        # Face gradient layer for more dimensional illustration.
+        face=Image.new("RGBA",(W,H),(0,0,0,0)); fd=ImageDraw.Draw(face)
+        fd.ellipse(xy((91,52,269,300)),fill=(255,222,202,255))
+        fd.ellipse(xy((101,62,259,290)),fill=(255,232,218,255))
+        im=Image.alpha_composite(im,face); d=ImageDraw.Draw(im)
+        # Detailed fringe and side locks.
+        d.pieslice(xy((77,12,283,186)),180,360,fill=hair)
+        d.polygon([xy((92,126)),xy((120,60)),xy((145,146)),xy((177,52)),xy((197,145)),xy((237,61)),xy((267,132)),xy((252,174)),xy((105,171))],fill=hair)
+        # Hair shine strokes.
+        shine=(105,82,125,255) if female else (85,104,140,255)
+        for pts in [[(112,66),(135,38),(155,42)],[(180,52),(202,32),(225,44)],[(245,90),(259,118),(252,142)]]:
+            d.line([tuple(v*S for v in p) for p in pts],fill=shine,width=4*S)
+        # Eyes differ subtly by style; both remain expressive and polished.
         if anime:
-            d.polygon([(95,112),(135,65),(150,145),(177,75),(197,145),(235,72),(265,130),(255,165),(100,165)],fill=hair)
             for ex in (137,223):
-                d.arc((ex-20,150,ex+20,198),180,360,fill=(55,42,55,255),width=5)
-                d.ellipse((ex-9,165,ex+9,190),fill=(35,75,115,255))
-                d.ellipse((ex-4,168,ex+2,177),fill=(255,255,255,255))
-            d.ellipse((108,207,137,218),fill=(255,145,145,90))
-            d.ellipse((223,207,252,218),fill=(255,145,145,90))
+                d.ellipse(xy((ex-19,153,ex+19,198)),fill=(255,255,255,255))
+                d.ellipse(xy((ex-12,160,ex+12,194)),fill=(43,83,130,255))
+                d.ellipse(xy((ex-7,165,ex+7,190)),fill=(24,43,75,255))
+                d.ellipse(xy((ex-5,165,ex+1,174)),fill=(255,255,255,255))
+                d.arc(xy((ex-22,145,ex+22,198)),190,345,fill=hair,width=5*S)
         else:
-            # More natural illustrated-person proportions: smaller eyes and softer fringe.
-            d.pieslice((95,35,265,165),180,350,fill=hair)
             for ex in (140,220):
-                d.ellipse((ex-10,165,ex+10,180),fill=(65,48,45,255))
-                d.line((ex-11,160,ex+11,160),fill=hair,width=3)
-            d.arc((112,205,145,218),190,340,fill=(230,145,135,150),width=3)
-            d.arc((215,205,248,218),190,340,fill=(230,145,135,150),width=3)
-        d.arc((118,137,157,157),190,340,fill=hair,width=4)
-        d.arc((203,137,242,157),190,340,fill=hair,width=4)
-        d.ellipse((177,205,183,211),fill=(205,130,120,255))
-        if talking:
-            mouth_box=(166,220,194,247) if anime else (170,222,190,242)
-            d.ellipse(mouth_box,fill=(105,35,55,255))
-            if anime: d.ellipse((169,222,191,232),fill=(255,145,155,255))
+                d.ellipse(xy((ex-12,164,ex+12,184)),fill=(255,255,255,255))
+                d.ellipse(xy((ex-7,166,ex+7,182)),fill=(55,76,94,255))
+                d.ellipse(xy((ex-3,166,ex+2,172)),fill=(255,255,255,255))
+                d.line([xy((ex-15,160)),xy((ex+15,160))],fill=hair,width=4*S)
+        d.arc(xy((116,138,158,158)),190,340,fill=hair,width=4*S)
+        d.arc(xy((202,138,244,158)),190,340,fill=hair,width=4*S)
+        d.ellipse(xy((177,205,183,212)),fill=(208,139,127,255))
+        # Speech-driven mouth shapes: closed, narrow, open and rounded.
+        if mouth==0:
+            d.arc(xy((160,216,200,246)),10,170,fill=(139,58,72,255),width=5*S)
+        elif mouth==1:
+            d.ellipse(xy((169,222,191,231)),fill=(116,39,58,255))
+        elif mouth==2:
+            d.ellipse(xy((165,218,195,244)),fill=(103,32,52,255))
+            d.ellipse(xy((170,221,190,229)),fill=(250,145,157,255))
         else:
-            d.arc((160,215,200,245),15,165,fill=(150,55,65,255),width=5)
-        im.save(frame_dir/f"avatar_{i:06d}.png")
+            d.ellipse(xy((163,214,197,253)),fill=(95,27,50,255))
+            d.ellipse(xy((169,218,191,230)),fill=(255,158,169,255))
+        # Cheek tint and eye glints.
+        blush=(246,145,145,75)
+        d.ellipse(xy((105,207,139,220)),fill=blush); d.ellipse(xy((221,207,255,220)),fill=blush)
+        im=im.resize((360,460),Image.Resampling.LANCZOS)
+        im.save(frame_dir/f"avatar_{i:06d}.png",optimize=True)
     return frame_dir,frame_count
 
 def srtstamp(v):
@@ -877,7 +920,7 @@ with tab_transcript:
                             if seg["start"]>=total_for_avatar: raise RuntimeError(f"Avatar segment {ai}: start time is beyond the final video duration ({total_for_avatar:.1f}s).")
                             seg["end"]=min(seg["end"],total_for_avatar)
                         if total_for_avatar>300: raise RuntimeError("Anime avatar rendering is limited to 5 minutes per export on free CPU hosting. Disable the avatar or shorten the video.")
-                        avatar_dir,avatar_frames=create_anime_avatar_frames(narration,work,avatar_gender,total_for_avatar,avatar_style,6)
+                        avatar_dir,avatar_frames=create_anime_avatar_frames(narration,work,avatar_gender,total_for_avatar,avatar_style,12)
                         avatar_input=work/"avatar_%06d.png"
                         avatar_video=work/"anime_avatar_composite.mp4"
                         n=len(avatar_segments)
@@ -894,7 +937,7 @@ with tab_transcript:
                             filters.append(f"{main_stream}{src}overlay=x={x}:y={y}:eof_action=pass:enable='between(t,{seg['start']:.3f},{seg['end']:.3f})'{dst}")
                         filters.append(f"[v{n-1}]null[outv]")
                         fc=";".join(filters)
-                        ff(["-i",str(final_video),"-framerate","6","-i",str(avatar_dir/"avatar_%06d.png"),"-filter_complex",fc,"-map","[outv]","-map","0:a?","-c:v","libx264","-preset","veryfast","-crf","23","-c:a","copy","-movflags","+faststart",str(avatar_video)])
+                        ff(["-i",str(final_video),"-framerate","12","-i",str(avatar_dir/"avatar_%06d.png"),"-filter_complex",fc,"-map","[outv]","-map","0:a?","-c:v","libx264","-preset","veryfast","-crf","23","-c:a","copy","-movflags","+faststart",str(avatar_video)])
                         final_video=avatar_video
                     final_bytes=final_video.read_bytes()
                     st.success(f"Voiceover created. Script narration: {cursor:.1f}s · Final video: {final_duration:.1f}s · Speakers: {speaker_count}")
