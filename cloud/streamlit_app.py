@@ -49,7 +49,8 @@ def transcribe(client,video,work,language=None):
 def rank(segs,total,client=None,target_count=None,target_length=None):
     """AI-scored transcript candidates with a deterministic fallback."""
     target_count=count if target_count is None else target_count
-    target_length=clip_len if target_length is None else target_length\n    hooks={"secret":2,"never":1.4,"mistake":1.8,"shocking":2,"amazing":1.2,"important":1,"best":1,"truth":1.5,"why":.8,"how":.7,"problem":1,"solution":1}
+    target_length=clip_len if target_length is None else target_length
+    hooks={"secret":2,"never":1.4,"mistake":1.8,"shocking":2,"amazing":1.2,"important":1,"best":1,"truth":1.5,"why":.8,"how":.7,"problem":1,"solution":1}
     candidates=[]
     for start in range(0,max(1,int(total-target_length+1)),max(6,target_length//3)):
         end=min(total,start+target_length)
