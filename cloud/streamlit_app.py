@@ -168,27 +168,78 @@ with tab1:
                 st.success(f"Created {len(clips)} clips.")
         except Exception as e: st.error(f"Processing failed: {e}")
 with tab2:
-    st.caption("Lightweight trim, crop, speed and colour editor. Not the original multi-track timeline.")
+    st.caption("Quick editor with a simple timed-text list, persistent channel branding and audio-rights controls.")
     source=st.file_uploader("Choose clip",type=["mp4","mov","mkv","webm"],key="edit")
     if source:
         with tempfile.TemporaryDirectory() as td:
             work=Path(td); video=work/Path(source.name).name; video.write_bytes(source.getvalue()); total=dur(video)
+            st.video(source)
             start=st.number_input("Start seconds",0.0,float(max(0,total-.2)),0.0)
             end=st.number_input("End seconds",.2,float(total),float(total))
             ratio=st.selectbox("Aspect ratio",["9:16","1:1","4:5","16:9"],key="edit_ratio")
             speed=st.select_slider("Speed",[.5,.75,1.0,1.25,1.5,2.0],value=1.0)
             brightness=st.slider("Brightness",-.3,.3,0.0,.05); contrast=st.slider("Contrast",.5,1.8,1.0,.05); saturation=st.slider("Saturation",0.0,2.0,1.0,.1)
-            overlay=st.text_input("Text overlay")
-            if st.button("Render edit",disabled=end<=start):
-                w,h={"9:16":(1080,1920),"1:1":(1080,1080),"4:5":(1080,1350),"16:9":(1920,1080)}[ratio]
-                vf=f"setpts=PTS/{speed},scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},eq=brightness={brightness}:contrast={contrast}:saturation={saturation}"
-                if overlay.strip():
-                    safe=overlay.replace(chr(58), chr(92)+chr(58)).replace(chr(39), chr(92)+chr(39))
-                    vf+=f",drawtext=text='{safe}':fontcolor=white:fontsize=48:borderw=3:bordercolor=black:x=(w-text_w)/2:y=h*0.78"
+
+            st.markdown("### Text that stays for the whole video")
+            brand=st.text_input("Channel name / permanent title",placeholder="e.g. My Gaming Channel")
+            brand_pos=st.selectbox("Brand position",["Top left","Top center","Top right","Bottom left","Bottom center","Bottom right"])
+            brand_size=st.slider("Brand font size",18,64,30,key="brand_size")
+            brand_box=st.checkbox("Show a background box behind channel name",True)
+
+            st.markdown("### Timed text — add one line for each time range")
+            st.caption("Example: 0–10 seconds = INTRO, 10–20 seconds = BIG MOMENT. Times are relative to the trimmed clip.")
+            overlay_count=st.number_input("How many timed messages?",0,8,0,1,key="quick_overlay_count")
+            quick_overlays=[]
+            for oi in range(int(overlay_count)):
+                with st.expander(f"Message {oi+1}",expanded=True):
+                    left,right=st.columns(2)
+                    a=left.number_input("Show from (sec)",min_value=0.0,value=float(oi*5),step=0.5,key=f"quick_ov_a_{oi}")
+                    b=right.number_input("Hide at (sec)",min_value=0.1,value=float(oi*5+5),step=0.5,key=f"quick_ov_b_{oi}")
+                    msg=st.text_input("What should appear?",placeholder="Type this message",key=f"quick_ov_msg_{oi}")
+                    pos=st.selectbox("Where?",["Top","Center","Bottom"],key=f"quick_ov_pos_{oi}")
+                    size=st.slider("Text size",20,80,44,key=f"quick_ov_size_{oi}")
+                    if msg.strip(): quick_overlays.append({"start":a,"end":b,"text":msg.strip(),"position":pos,"size":size})
+
+            st.markdown("### Copyright & audio safety")
+            st.info("There is no reliable free universal copyright-fingerprint checker for uploaded videos. This editor cannot guarantee that a video or song will avoid a copyright claim or takedown.")
+            rights_ok=st.checkbox("I own this footage/audio or have permission/a licence to use it.")
+            audio_mode=st.selectbox("Audio handling",["Keep original audio","Mute original audio","Replace original audio with my licensed music"])
+            replacement_music=None
+            if audio_mode=="Replace original audio with my licensed music":
+                replacement_music=st.file_uploader("Upload music you own or are licensed to use",type=["mp3","wav","m4a","aac"],key="quick_editor_music")
+            st.caption("Tip: muting or replacing audio can reduce music-related risk, but does not clear copyright in the video footage. Use original or properly licensed footage, music and images; keep licence/permission records.")
+
+            if st.button("Render edit",disabled=end<=start or not rights_ok or (audio_mode=="Replace original audio with my licensed music" and replacement_music is None)):
                 try:
-                    out=work/"edited.mp4"; ff(["-ss",str(start),"-i",str(video),"-t",str(end-start),"-vf",vf,"-c:v","libx264","-preset","veryfast","-crf","23","-c:a","aac",str(out)])
+                    w,h={"9:16":(1080,1920),"1:1":(1080,1080),"4:5":(1080,1350),"16:9":(1920,1080)}[ratio]
+                    vf=[f"setpts=PTS/{speed}",f"scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h}",f"eq=brightness={brightness}:contrast={contrast}:saturation={saturation}"]
+                    def add_textfile(text_value,filename):
+                        p=work/filename; p.write_text(text_value,encoding="utf-8"); return p.as_posix()
+                    if brand.strip():
+                        brand_file=add_textfile(brand.strip(),"channel_brand.txt")
+                        x={"Top left":"40","Top center":"(w-text_w)/2","Top right":"w-text_w-40","Bottom left":"40","Bottom center":"(w-text_w)/2","Bottom right":"w-text_w-40"}[brand_pos]
+                        y="40" if brand_pos.startswith("Top") else "h-text_h-55"
+                        box=":box=1:boxcolor=black@0.55:boxborderw=12" if brand_box else ""
+                        vf.append(f"drawtext=textfile='{brand_file}':fontcolor=white:fontsize={brand_size}:borderw=2:bordercolor=black:x={x}:y={y}{box}")
+                    for oi,ov in enumerate(quick_overlays):
+                        if ov["end"]<=ov["start"]: raise ValueError(f"Message {oi+1}: hide time must be after show time.")
+                        if ov["start"]>=end-start: raise ValueError(f"Message {oi+1}: start time is beyond the trimmed clip length ({end-start:.1f}s).")
+                        textfile=add_textfile(ov["text"],f"quick_overlay_{oi}.txt")
+                        y={"Top":"h*0.12","Center":"(h-text_h)/2","Bottom":"h*0.82"}[ov["position"]]
+                        vf.append(f"drawtext=textfile='{textfile}':fontcolor=white:fontsize={ov['size']}:borderw=3:bordercolor=black:box=1:boxcolor=black@0.45:boxborderw=12:x=(w-text_w)/2:y={y}:enable='between(t,{ov['start']},{min(ov['end'],end-start)})'")
+                    out=work/"edited.mp4"
+                    args=["-ss",str(start),"-i",str(video),"-t",str(end-start)]
+                    if audio_mode=="Replace original audio with my licensed music":
+                        music_path=work/("licensed_music"+Path(replacement_music.name).suffix); music_path.write_bytes(replacement_music.getvalue())
+                        args += ["-stream_loop","-1","-i",str(music_path),"-vf",",".join(vf),"-filter_complex","[1:a]volume=0.22[a]","-map","0:v","-map","[a]","-c:v","libx264","-preset","veryfast","-crf","23","-c:a","aac","-shortest",str(out)]
+                    else:
+                        args += ["-vf",",".join(vf),"-c:v","libx264","-preset","veryfast","-crf","23"]
+                        if audio_mode=="Mute original audio": args += ["-an"]
+                        else: args += ["-c:a","aac"]
+                        args += [str(out)]
+                    ff(args)
                     data=out.read_bytes(); st.video(data); st.download_button("Download edited clip",data,file_name="clipify_edited.mp4",mime="video/mp4")
-                except Exception as e: st.error(str(e))
+                except Exception as e: st.error(f"Edit failed: {e}")
 with tab3:
     platform=st.selectbox("Platform",["TikTok","Instagram Reels","YouTube Shorts"])
     transcript=st.text_area("Paste transcript or describe video",value=st.session_state.get("transcript",""),height=160)
