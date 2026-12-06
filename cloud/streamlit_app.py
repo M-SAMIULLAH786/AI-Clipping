@@ -1,5 +1,12 @@
 import re, json, shutil, subprocess, tempfile, xml.etree.ElementTree as ET
 from pathlib import Path
+import sys
+
+# Streamlit runs this file from /cloud; add the repository root so shared modules resolve.
+REPO_ROOT = Path(__file__).resolve().parents[1]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
 import requests
 import streamlit as st
 from groq import Groq
