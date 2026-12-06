@@ -204,7 +204,7 @@ def create_anime_avatar_frames(audio_path,work,gender,total,style="Anime",fps=12
                 d.ellipse(xy((ex-12,164,ex+12,184)),fill=(255,255,255,255))
                 d.ellipse(xy((ex-7,166,ex+7,182)),fill=(55,76,94,255))
                 d.ellipse(xy((ex-3,166,ex+2,172)),fill=(255,255,255,255))
-                d.line([xy((ex-15,160)),xy((ex+15,160))],fill=hair,width=4*S)
+                d.line([(int((ex-15)*S),int(160*S)),(int((ex+15)*S),int(160*S))],fill=hair,width=4*S)
         d.arc(xy((116,138,158,158)),190,340,fill=hair,width=4*S)
         d.arc(xy((202,138,244,158)),190,340,fill=hair,width=4*S)
         d.ellipse(xy((177,205,183,212)),fill=(208,139,127,255))
