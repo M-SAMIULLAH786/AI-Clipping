@@ -802,7 +802,10 @@ with tab_transcript:
             avatar_size_pct=st.slider("Size",10,30,20,1,key="voiceover_avatar_size_pct",help="Percentage of video width.")
             st.markdown("**Position (on screen)**")
             avatar_position=st.radio("Avatar corner",["Top left","Top right","Bottom left","Bottom right"],index=3,horizontal=True,key="voiceover_avatar_position",label_visibility="collapsed")
-            avatar_count=st.number_input("Number of timeline segments",min_value=1,max_value=5,value=1,step=1,key="voiceover_avatar_segment_count")
+            if "voiceover_avatar_segment_count" not in st.session_state: st.session_state["voiceover_avatar_segment_count"]=1
+            if st.button("＋ Add Segment",key="voiceover_avatar_add_segment"):
+                st.session_state["voiceover_avatar_segment_count"]=min(5,int(st.session_state["voiceover_avatar_segment_count"])+1)
+            avatar_count=st.number_input("Timeline segments",min_value=1,max_value=5,value=1,step=1,key="voiceover_avatar_segment_count")
             for ai in range(int(avatar_count)):
                 with st.expander(f"Avatar segment {ai+1}",expanded=(ai==0)):
                     ac1,ac2=st.columns(2)
