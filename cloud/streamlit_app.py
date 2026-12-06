@@ -216,7 +216,10 @@ with tab2:
             st.markdown("### Copyright & audio safety")
             st.info("There is no reliable free universal copyright-fingerprint checker for uploaded videos. This editor cannot guarantee that a video or song will avoid a copyright claim or takedown.")
             rights_ok=st.checkbox("I own this footage/audio or have permission/a licence to use it.")
-            mute_original=st.checkbox("Mute original video audio",value=False,key="quick_mute_original")
+            def sync_mute_audio():
+                if st.session_state.get("quick_mute_original"):
+                    st.session_state["quick_add_audio"]=True
+            mute_original=st.checkbox("Mute original video audio",value=False,key="quick_mute_original",on_change=sync_mute_audio)
             add_audio=st.checkbox("Add background audio / music",value=mute_original,key="quick_add_audio")
             audio_source=None
             audio_url=""
