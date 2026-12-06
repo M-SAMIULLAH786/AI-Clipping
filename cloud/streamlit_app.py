@@ -69,7 +69,7 @@ def rank(segs,total,client=None):
                 "(one sentence). Score for a self-contained, engaging, understandable short, not clickbait. "
                 "Do not infer facial expressions, visuals, or sound effects from text. Candidates:\n"+json.dumps(compact,ensure_ascii=False))
         try:
-            response=client.chat.completions.create(model="llama-3.3-70b-versatile",
+            response=client.chat.completions.create(model="openai/gpt-oss-20b",
                 messages=[{"role":"user","content":prompt}],temperature=0.2,max_tokens=1800)
             raw=(response.choices[0].message.content or "").strip()
             raw=raw.replace(chr(96)*3+"json","").replace(chr(96)*3,"").strip()
@@ -195,7 +195,7 @@ with tab3:
     if st.button("Generate AI title, description and hashtags",disabled=not transcript.strip()):
         try:
             prompt=f"Create {platform} metadata. Return ONLY JSON keys title, description, hashtags array, tags array. Do not claim trending. Transcript: {transcript[:9000]}"
-            r=client.chat.completions.create(model="llama-3.1-8b-instant",messages=[{"role":"user","content":prompt}],temperature=.4,max_tokens=850)
+            r=client.chat.completions.create(model="openai/gpt-oss-20b",messages=[{"role":"user","content":prompt}],temperature=.4,max_tokens=850)
             raw=(r.choices[0].message.content or "{}").strip().replace(chr(96)*3+"json","").replace(chr(96)*3,"")
             data=json.loads(raw); st.session_state["meta"]=data
         except Exception as e: st.error(f"Metadata generation failed: {e}")
