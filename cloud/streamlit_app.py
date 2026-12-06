@@ -216,13 +216,20 @@ with tab2:
             st.markdown("### Copyright & audio safety")
             st.info("There is no reliable free universal copyright-fingerprint checker for uploaded videos. This editor cannot guarantee that a video or song will avoid a copyright claim or takedown.")
             rights_ok=st.checkbox("I own this footage/audio or have permission/a licence to use it.")
-            audio_mode=st.selectbox("Audio handling",["Keep original audio","Mute original audio","Replace original audio with my licensed music"])
+            audio_mode=st.selectbox("Audio handling",["Keep original audio","Mute original audio","Replace with my own/licensed audio"])
+            audio_source=None
+            audio_url=""
             replacement_music=None
-            if audio_mode=="Replace original audio with my licensed music":
-                replacement_music=st.file_uploader("Upload music you own or are licensed to use",type=["mp3","wav","m4a","aac"],key="quick_editor_music")
-            st.caption("Tip: muting or replacing audio can reduce music-related risk, but does not clear copyright in the video footage. Use original or properly licensed footage, music and images; keep licence/permission records.")
-
-            if st.button("Render edit",disabled=end<=start or not rights_ok or (audio_mode=="Replace original audio with my licensed music" and replacement_music is None)):
+            if audio_mode=="Replace with my own/licensed audio":
+                audio_source=st.radio("Where should the new audio come from?",["Upload from my PC","Use a direct audio-file URL"],horizontal=True,key="quick_audio_source")
+                if audio_source=="Upload from my PC":
+                    replacement_music=st.file_uploader("Choose audio from your computer",type=["mp3","wav","m4a","aac","ogg"],key="quick_editor_music")
+                else:
+                    audio_url=st.text_input("Direct audio file URL",placeholder="https://example.com/your-licensed-track.mp3",key="quick_audio_url")
+                    st.caption("Use a direct link to an audio file, not a YouTube/Spotify page or a webpage that streams music.")
+            st.caption("The replacement track loops to cover the edited video. You can mute the original video audio first, then add this track. Use only audio you own, have permission to use, or have a suitable licence for.")
+            audio_ready=(audio_mode!="Replace with my own/licensed audio" or (replacement_music is not None if audio_source=="Upload from my PC" else bool(audio_url.strip())))
+            if st.button("Render edit",disabled=end<=start or not rights_ok or not audio_ready):
                 try:
                     w,h={"9:16":(1080,1920),"1:1":(1080,1080),"4:5":(1080,1350),"16:9":(1920,1080)}[ratio]
                     vf=[f"setpts=PTS/{speed}",f"scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h}",f"eq=brightness={brightness}:contrast={contrast}:saturation={saturation}"]
@@ -252,8 +259,31 @@ with tab2:
                         vf.append(f"drawtext=textfile='{textfile}':fontfile='{text_fontfile}':fontcolor={ff_color(ov['color'])}:fontsize={ov['size']}:borderw=2:bordercolor=black{text_style}:x=(w-text_w)/2:y={y}:enable='between(t,{ov['start']},{min(ov['end'],end-start)})'")
                     out=work/"edited.mp4"
                     args=["-ss",str(start),"-i",str(video),"-t",str(end-start)]
-                    if audio_mode=="Replace original audio with my licensed music":
-                        music_path=work/("licensed_music"+Path(replacement_music.name).suffix); music_path.write_bytes(replacement_music.getvalue())
+                    if audio_mode=="Replace with my own/licensed audio":
+                        if audio_source=="Upload from my PC":
+                            music_path=work/("replacement_audio"+Path(replacement_music.name).suffix)
+                            music_path.write_bytes(replacement_music.getvalue())
+                        else:
+                            from urllib.parse import urlparse
+                            parsed=urlparse(audio_url.strip())
+                            if parsed.scheme not in ("http","https") or not parsed.netloc:
+                                raise ValueError("Enter a valid http or https direct audio-file URL.")
+                            response=requests.get(audio_url.strip(),stream=True,timeout=(10,30),headers={"User-Agent":"ClipifyAI/1.0"})
+                            response.raise_for_status()
+                            content_type=response.headers.get("Content-Type","").split(";")[0].lower()
+                            if content_type and not (content_type.startswith("audio/") or content_type=="application/octet-stream"):
+                                raise ValueError("That URL does not appear to point directly to an audio file.")
+                            music_path=work/"replacement_audio_download"
+                            downloaded=0
+                            with music_path.open("wb") as target:
+                                for chunk in response.iter_content(chunk_size=1024*1024):
+                                    if not chunk: continue
+                                    downloaded+=len(chunk)
+                                    if downloaded>50*1024*1024:
+                                        raise ValueError("Online audio file is larger than the 50 MB limit.")
+                                    target.write(chunk)
+                            response.close()
+                            if downloaded==0: raise ValueError("The audio URL returned an empty file.")
                         args += ["-stream_loop","-1","-i",str(music_path),"-vf",",".join(vf),"-filter_complex","[1:a]volume=0.22[a]","-map","0:v","-map","[a]","-c:v","libx264","-preset","veryfast","-crf","23","-c:a","aac","-shortest",str(out)]
                     else:
                         args += ["-vf",",".join(vf),"-c:v","libx264","-preset","veryfast","-crf","23"]
@@ -407,7 +437,7 @@ with tab4:
 | Multi-clip timeline, split, undo/redo and timed text overlays | Included as a lightweight sequential timeline |
 | Face/body tracking and dual-speaker split | Original face tracker exists; cloud integration still needs testing |
 | Animated caption presets and karaoke captions | Included in Timeline Editor using the original ASS CaptionStyler |
-| Background music and copyright controls | User-uploaded licensed music, mute/keep/replace controls and rights reminder; no automatic copyright-clearance guarantee |
+| Background music and copyright controls | Mute/keep original audio; replace with PC upload or direct licensed audio-file URL; no automatic copyright-clearance guarantee |
 | Kokoro narration | Not included in free cloud build |
 | OBS/RTMP live clipping | Not supported on Streamlit Community Cloud |
 | YouTube/Twitch/Kick imports, Clippy and upscaler | Not included |
