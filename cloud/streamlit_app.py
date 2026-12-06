@@ -36,6 +36,9 @@ def detect_silence(video,threshold_db=-35,min_silence=0.7):
     """Return silence intervals from FFmpeg silencedetect."""
     exe=shutil.which("ffmpeg")
     if not exe: raise RuntimeError("FFmpeg is missing.")
+    probe=subprocess.run(["ffprobe","-v","error","-select_streams","a:0","-show_entries","stream=index","-of","csv=p=0",str(video)],capture_output=True,text=True)
+    if probe.returncode!=0 or not probe.stdout.strip():
+        raise RuntimeError("This video has no audio track, so there are no silent audio gaps to detect.")
     p=subprocess.run([exe,"-hide_banner","-i",str(video),"-af",f"silencedetect=noise={threshold_db}dB:d={min_silence}","-f","null","-"],capture_output=True,text=True)
     log=(p.stderr or "")+"\n"+(p.stdout or "")
     starts=[]; intervals=[]
@@ -46,6 +49,8 @@ def detect_silence(video,threshold_db=-35,min_silence=0.7):
         if m and starts:
             a=starts.pop(0); b=float(m.group(1))
             if b>a: intervals.append((a,b))
+    for a in starts:
+        if a<dur(video): intervals.append((a,dur(video)))
     return intervals
 
 def transcribe(client,video,work,language=None):
@@ -705,7 +710,7 @@ with tab4:
 | AI highlight detection and transcription | Groq Whisper + LLM transcript scoring, rationale and content analysis; heuristic fallback |
 | Vertical, square and landscape exports | Included |
 | Subtitle burn-in | Included, static style |
-| Script-to-voiceover studio | New Add Transcript tab: 1–4 speaker assignments, male/female neural voices, sequential narration, optional original-audio mix/mute and optional script subtitles |\n| AI titles, descriptions, hashtags and tags | Included |
+| AI Smart Cut | New tab detects long silent gaps, lets users review cut points, and exports a tighter video |\n| Script-to-voiceover studio | New Add Transcript tab: 1–4 speaker assignments, male/female neural voices, sequential narration, optional original-audio mix/mute and optional script subtitles |\n| AI titles, descriptions, hashtags and tags | Included |
 | Trending discovery | Google Trends RSS-derived ideas, not platform rankings |
 | Trim, speed, colour, timed text and persistent channel branding | Quick Editor with per-layer font, colour, size and text-style controls |
 | Multi-clip timeline, split, undo/redo and timed text overlays | Included as a lightweight sequential timeline |
