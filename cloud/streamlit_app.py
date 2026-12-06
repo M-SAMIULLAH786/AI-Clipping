@@ -1,4 +1,4 @@
-import re, json, shutil, subprocess, tempfile, xml.etree.ElementTree as ET
+import re, json, shutil, subprocess, tempfile, xml.etree.ElementTree as ET, hashlib
 from pathlib import Path
 import sys
 
@@ -1105,7 +1105,7 @@ with tab_trailer:
 
 with tab_director:
     st.subheader("🎬 AI Director + Creator DNA")
-    st.caption("Visual frame understanding + transcript context + reusable creator visual style. Uses sampled frames, not continuous full-frame video watching.")
+    st.caption("AI analyses nine sampled frames and speech. It does not continuously watch every frame.")
     director_video=st.file_uploader("Upload a video for AI Director",type=["mp4","mov","mkv","webm","avi","m4v"],key="director_video")
     dna_col1,dna_col2=st.columns(2)
     with dna_col1:
@@ -1114,116 +1114,136 @@ with tab_director:
         if saved_dna:
             try:
                 imported=json.loads(saved_dna.getvalue().decode("utf-8"))
-                if isinstance(imported,dict):
-                    st.session_state["creator_dna_profile"]=imported
-                    st.success("Saved Creator DNA profile loaded.")
-                else: st.error("This JSON file is not a valid Creator DNA profile.")
+                if isinstance(imported,dict): st.session_state["creator_dna_profile"]=imported; st.success("Creator DNA profile loaded.")
+                else: st.error("Invalid Creator DNA profile.")
             except Exception as e: st.error(f"Could not load Creator DNA JSON: {e}")
         if st.button("🧬 Analyse my Creator DNA",disabled=reference_video is None,key="analyse_creator_dna"):
+            bar=st.progress(0,text="Preparing reference video...")
             try:
                 with tempfile.TemporaryDirectory() as td:
-                    work=Path(td); ref=work/Path(reference_video.name).name; ref.write_bytes(reference_video.getvalue())
-                    length=dur(ref)
-                    if length>300: raise RuntimeError("Keep the reference video under 5 minutes for free cloud processing.")
+                    work=Path(td); ref=work/Path(reference_video.name).name; ref.write_bytes(reference_video.getvalue()); length=dur(ref)
+                    if length>300: raise RuntimeError("Keep the reference video under 5 minutes.")
+                    bar.progress(.2,text="Extracting nine reference frames...")
                     frames=extract_vision_frames(ref,length,work,9)
-                    if not frames: raise RuntimeError("Could not extract usable reference frames.")
-                    with st.spinner("🧬 Studying your visual identity, colours, framing and caption treatment..."):
-                        profile=build_creator_dna(client,frames)
-                    profile["reference_file"]=reference_video.name
+                    if not frames: raise RuntimeError("Could not extract reference frames.")
+                    bar.progress(.45,text="AI is studying your visual identity...")
+                    profile=build_creator_dna(client,frames); profile["reference_file"]=reference_video.name
                     st.session_state["creator_dna_profile"]=profile
+                    bar.progress(1.0,text="Creator DNA complete")
                     st.success("Creator DNA profile created for this session.")
             except Exception as e: st.error(f"Creator DNA analysis failed: {e}")
+            finally: bar.empty()
     with dna_col2:
         st.markdown("**Your saved style profile**")
         profile=st.session_state.get("creator_dna_profile")
         if profile:
             st.write(profile.get("visual_identity","Visual identity analysed"))
-            st.write("**Palette:**",profile.get("palette","Not specified"))
-            st.write("**Lighting:**",profile.get("lighting","Not specified"))
-            st.write("**Framing:**",profile.get("framing","Not specified"))
-            st.write("**Mood:**",profile.get("mood","Not specified"))
+            st.write("**Palette:**",profile.get("palette","Not specified")); st.write("**Lighting:**",profile.get("lighting","Not specified"))
+            st.write("**Framing:**",profile.get("framing","Not specified")); st.write("**Mood:**",profile.get("mood","Not specified"))
             st.download_button("⬇️ Download Creator DNA profile",data=json.dumps(profile,ensure_ascii=False,indent=2),file_name="clipify_creator_dna.json",mime="application/json",key="download_creator_dna")
-        else:
-            st.info("Upload a reference video and analyse it to create a reusable style profile. The profile stays in this browser session until you download it.")
+        else: st.info("Create a profile from a reference video, then download it to reuse later.")
     st.divider()
     director_style=st.selectbox("Director's goal",["Cinematic story trailer","High-retention social reel","Educational explainer","Emotional mini-story","Product / brand showcase"],key="director_goal")
     director_length=st.select_slider("Final edit target (seconds)",options=[15,20,30,40,45],value=30,key="director_length")
     director_ratio=st.selectbox("Director output format",["9:16","16:9","1:1"],key="director_ratio")
     use_dna=st.checkbox("Apply my Creator DNA profile",value=bool(st.session_state.get("creator_dna_profile")),disabled=not bool(st.session_state.get("creator_dna_profile")),key="director_use_dna")
-    if st.button("✨ Direct my video",type="primary",disabled=director_video is None,key="run_ai_director"):
+    video_bytes=director_video.getvalue() if director_video else None
+    video_hash=hashlib.sha256(video_bytes).hexdigest() if video_bytes else None
+    st.caption("Changing only the output ratio reuses the saved AI plan and does not repeat transcription or vision calls.")
+    if st.button("✨ Analyse and plan my edit",type="primary",disabled=director_video is None,key="run_ai_director"):
+        bar=st.progress(0,text="Starting AI Director...")
         try:
             with tempfile.TemporaryDirectory() as td:
-                work=Path(td); src=work/Path(director_video.name).name; src.write_bytes(director_video.getvalue())
-                total=dur(src)
+                work=Path(td); src=work/Path(director_video.name).name; src.write_bytes(video_bytes); total=dur(src)
                 if total<15: raise RuntimeError("Use a source video at least 15 seconds long.")
-                if total>600: raise RuntimeError("Keep the source video under 10 minutes for free cloud processing.")
-                with st.spinner("🎞️ Sampling scenes and transcribing the story..."):
+                if total>600: raise RuntimeError("Keep the source video under 10 minutes.")
+                cache=st.session_state.get("director_analysis_cache",{})
+                if cache.get("video_hash")==video_hash:
+                    segs=cache["segments"]; observations=cache["observations"]
+                    bar.progress(.5,text="Reusing cached transcript and visual analysis...")
+                else:
+                    bar.progress(.05,text="Extracting nine video frames...")
                     frames=extract_vision_frames(src,total,work,9)
+                    if not frames: raise RuntimeError("Could not extract video frames.")
+                    bar.progress(.18,text="Transcribing speech with Whisper...")
                     segs=transcribe(client,src,work,lang)
-                if not frames: raise RuntimeError("Could not extract video frames.")
-                if not segs: raise RuntimeError("No speech was detected. AI Director currently needs spoken content to build a narrative edit.")
-                with st.spinner("👁️ Vision director is reading the frames and connecting visuals to the spoken story..."):
+                    if not segs: raise RuntimeError("No speech was detected. AI Director currently needs spoken content.")
+                    bar.progress(.48,text="Transcription complete. Analysing sampled visuals...")
                     observations=analyse_visual_story(client,frames)
+                    st.session_state["director_analysis_cache"]={"video_hash":video_hash,"segments":segs,"observations":observations,"duration":total}
                 dna=st.session_state.get("creator_dna_profile") if use_dna else None
-                director_prompt=("You are an award-winning human film editor and short-form director. Create an honest, coherent edit plan using BOTH the timestamped transcript and visual frame observations. "
-                    "Choose complete, meaningful spoken moments that have supporting visual interest. Never invent a visual action between sampled frames. "
-                    "Use exact timestamps from transcript evidence, prefer complete thoughts and avoid repeated points. "
-                    "Make an edit with a compelling opening, clear context, rising interest and payoff. Respect the chosen format and goal. "
-                    "If a Creator DNA profile is supplied, use it as visual styling guidance, not as evidence about source events. "
-                    f"Goal: {director_style}. Target duration: {director_length} seconds. Output ratio: {director_ratio}. "
-                    "Return JSON: creative_direction (short paragraph), story_summary, visual_style, moments. Each moment: start,end,title,reason,visual_note,importance,role. "
-                    "Choose 2-5 distinct non-overlapping clips; keep total duration near target without padding weak moments. "
-                    "Transcript:\n"+json.dumps([{"start":x["start"],"end":x["end"],"text":x["text"]} for x in segs],ensure_ascii=False)[:18000]+
-                    "\nVisual observations:\n"+json.dumps(observations,ensure_ascii=False)[:12000]+
-                    "\nCreator DNA:\n"+json.dumps(dna,ensure_ascii=False)[:5000])
-                with st.spinner("🎬 Final director pass: connecting story, visuals and your style..."):
-                    response=client.chat.completions.create(model="openai/gpt-oss-20b",messages=[{"role":"user","content":director_prompt}],temperature=0.2,max_tokens=1800)
+                dna_json=json.dumps(dna,sort_keys=True,ensure_ascii=False) if dna else ""
+                plan_key=hashlib.sha256((video_hash+director_style+str(director_length)+dna_json).encode()).hexdigest()
+                pc=st.session_state.get("director_plan_cache",{})
+                if pc.get("plan_key")==plan_key:
+                    plan=pc["plan"]; picks=pc["picks"]; bar.progress(.95,text="Reusing your existing edit plan...")
+                else:
+                    prompt=("You are an expert short-form film editor. Use timestamped transcript and sampled visual observations to make an honest, coherent edit. Choose complete spoken moments supported by visual interest; never invent events between frames. Create an opening, context, rising interest and payoff. "
+                        f"Goal: {director_style}. Target: {director_length} seconds. Output ratio: {director_ratio}. Creator DNA is styling guidance only: {dna_json[:4000]}. "
+                        "Return JSON keys creative_direction, story_summary, visual_style, moments. Each moment has start,end,title,reason,visual_note,importance,role. Select 2-5 distinct non-overlapping clips near target duration. Transcript: "+
+                        json.dumps([{"start":x["start"],"end":x["end"],"text":x["text"]} for x in segs],ensure_ascii=False)[:18000]+
+                        " Visual observations: "+json.dumps(observations,ensure_ascii=False)[:12000])
+                    bar.progress(.78,text="AI is building the story and selecting moments...")
+                    response=client.chat.completions.create(model="openai/gpt-oss-20b",messages=[{"role":"user","content":prompt}],temperature=.2,max_tokens=1800)
                     plan=parse_ai_json(response.choices[0].message.content or "")
-                picks=[]
-                for item in plan.get("moments",[]) if isinstance(plan.get("moments",[]),list) else []:
-                    try:
-                        a=max(0.0,float(item.get("start",0))); b=min(total,float(item.get("end",0)))
-                        relevant=[x for x in segs if x["end"]>a and x["start"]<b]
-                        if b-a<4 or not relevant: continue
-                        a=float(relevant[0]["start"]); b=float(relevant[-1]["end"])
-                        if b-a<4: continue
-                        picks.append({"start":a,"end":b,"title":str(item.get("title","Director's pick"))[:80],
-                            "reason":str(item.get("reason",""))[:300],"visual_note":str(item.get("visual_note",""))[:250],
-                            "importance":int(item.get("importance",50)),"role":str(item.get("role","story beat"))})
-                    except (TypeError,ValueError): continue
-                picks=sorted(picks,key=lambda x:x["importance"],reverse=True)
-                final_picks=[]
-                for item in picks:
-                    if all(item["end"]<=x["start"] or item["start"]>=x["end"] for x in final_picks): final_picks.append(item)
-                    if len(final_picks)>=5: break
-                final_picks=sorted(final_picks,key=lambda x:x["start"])
-                if len(final_picks)<2: raise RuntimeError("The director could not find two distinct, visually supported spoken moments. Try a video with clearer speech and varied scenes.")
-                st.markdown("### 🎥 Director's creative vision")
-                st.write(plan.get("creative_direction",""))
-                st.write("**Story:**",plan.get("story_summary",""))
-                st.write("**Visual direction:**",plan.get("visual_style",""))
-                st.caption(f"Reviewed {len(frames)} sampled frames and {len(observations)} visual observations. This is sampled-frame analysis, not continuous object tracking.")
-                st.markdown("### Director's cut list")
-                for i,item in enumerate(final_picks,1):
-                    st.write(f"{i}. {item['start']:.1f}s–{item['end']:.1f}s · {item['title']} · {item['role']}")
-                    st.caption(item["reason"])
-                    if item["visual_note"]: st.caption("Visual: "+item["visual_note"])
-                with st.spinner("✂️ Rendering the director's cut..."):
-                    parts=[]
-                    for i,item in enumerate(final_picks,1):
-                        part=work/f"director_{i}.mp4"
-                        render(src,item,segs,part,work,director_ratio,True); parts.append(part)
-                    concat=work/"director_parts.txt"
-                    concat.write_text("".join("file '"+p.as_posix().replace("'","'\\''")+"'\n" for p in parts),encoding="utf-8")
+                    picks=[]
+                    for item in plan.get("moments",[]) if isinstance(plan.get("moments",[]),list) else []:
+                        try:
+                            x=max(0.,float(item.get("start",0))); y=min(total,float(item.get("end",0)))
+                            relevant=[s for s in segs if s["end"]>x and s["start"]<y]
+                            if y-x<4 or not relevant: continue
+                            x=float(relevant[0]["start"]); y=float(relevant[-1]["end"])
+                            if y-x>=4: picks.append({"start":x,"end":y,"title":str(item.get("title","Director's pick"))[:80],"reason":str(item.get("reason",""))[:300],"visual_note":str(item.get("visual_note",""))[:250],"importance":int(item.get("importance",50)),"role":str(item.get("role","story beat"))})
+                        except (TypeError,ValueError): continue
+                    picks=sorted(picks,key=lambda x:x["importance"],reverse=True); unique=[]
+                    for item in picks:
+                        if all(item["end"]<=z["start"] or item["start"]>=z["end"] for z in unique): unique.append(item)
+                        if len(unique)==5: break
+                    picks=sorted(unique,key=lambda x:x["start"])
+                    if len(picks)<2: raise RuntimeError("The director could not find two distinct spoken moments. Try a video with clearer speech and varied scenes.")
+                    st.session_state["director_plan_cache"]={"plan_key":plan_key,"plan":plan,"picks":picks}
+                st.session_state["director_ready"]={"video_hash":video_hash,"plan_key":plan_key,"filename":director_video.name}
+                bar.progress(1.0,text="Your edit plan is ready for review.")
+                st.success("Analysis complete. Review and approve your moments below.")
+        except Exception as e:
+            st.error(f"AI Director failed: {e}")
+            st.caption("If Groq reports a model access or rate-limit error, check that qwen/qwen3.8-27b is available for your API key.")
+        finally: bar.empty()
+    ready=st.session_state.get("director_ready"); pc=st.session_state.get("director_plan_cache",{}); ac=st.session_state.get("director_analysis_cache",{})
+    if ready and video_hash and ready.get("video_hash")==video_hash and pc.get("plan_key")==ready.get("plan_key") and ac.get("video_hash")==video_hash:
+        plan=pc["plan"]; all_picks=pc["picks"]
+        st.markdown("### 🎥 Director's creative vision")
+        st.write(plan.get("creative_direction","")); st.write("**Story:**",plan.get("story_summary","")); st.write("**Visual direction:**",plan.get("visual_style",""))
+        st.caption(f"Reviewed nine sampled frames and {len(ac['observations'])} visual observations.")
+        st.markdown("### ✂️ Preview and approve moments")
+        labels={f"{i+1}. {x['start']:.1f}s–{x['end']:.1f}s · {x['title']}":i for i,x in enumerate(all_picks)}
+        chosen=st.multiselect("Keep moments in your preferred order (remove any you do not want)",options=list(labels),default=list(labels),key="director_approved_moments")
+        approved=[all_picks[labels[x]] for x in chosen]
+        for i,item in enumerate(approved,1):
+            st.write(f"{i}. {item['start']:.1f}s–{item['end']:.1f}s · {item['title']} · {item['role']}")
+            st.caption(item["reason"])
+            if item["visual_note"]: st.caption("Visual: "+item["visual_note"])
+        if st.button("✂️ Render approved Director's Cut",type="primary",disabled=len(approved)<2,key="render_approved_director"):
+            bar=st.progress(0,text="Preparing your approved edit...")
+            try:
+                with tempfile.TemporaryDirectory() as td:
+                    work=Path(td); src=work/Path(director_video.name).name; src.write_bytes(video_bytes); parts=[]
+                    for i,item in enumerate(approved,1):
+                        bar.progress((i-1)/(len(approved)+1),text=f"Rendering moment {i}/{len(approved)}...")
+                        part=work/f"director_{i}.mp4"; render(src,item,ac["segments"],part,work,director_ratio,True); parts.append(part)
+                    bar.progress(len(approved)/(len(approved)+1),text="Joining clips and encoding final video...")
+                    concat=work/"director_parts.txt"; concat.write_text("".join("file '"+p.as_posix().replace("'","'\\''")+"'
+" for p in parts),encoding="utf-8")
                     output=work/"clipify_directors_cut.mp4"
                     ff(["-f","concat","-safe","0","-i",str(concat),"-c:v","libx264","-preset","veryfast","-crf","23","-c:a","aac","-movflags","+faststart",str(output)])
                     result=output.read_bytes()
-                st.success("Your AI Director cut is ready!")
-                st.video(result)
+                bar.progress(1.0,text="Director's Cut complete.")
+                st.success("Your approved AI Director cut is ready!"); st.video(result)
                 st.download_button("⬇️ Download Director's Cut",data=result,file_name="clipify_directors_cut.mp4",mime="video/mp4",key="download_directors_cut")
-        except Exception as e:
-            st.error(f"AI Director failed: {e}")
-            st.caption("If Groq reports a model access or rate-limit error, check that qwen/qwen3.8-27b is available for your API key and retry later.")
+            except Exception as e: st.error(f"Rendering failed: {e}")
+            finally: bar.empty()
+    elif ready and video_hash and ready.get("video_hash")!=video_hash:
+        st.info("A different video is selected. Run AI Director again to create its edit plan.")
 
 with tab3:
     platform=st.selectbox("Platform",["TikTok","Instagram Reels","YouTube Shorts"])
