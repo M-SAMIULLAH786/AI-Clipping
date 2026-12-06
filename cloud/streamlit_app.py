@@ -176,41 +176,18 @@ with tab2:
         with tempfile.TemporaryDirectory() as td:
             work=Path(td); video=work/Path(source.name).name; video.write_bytes(source.getvalue()); total=dur(video)
             st.video(source)
-            st.markdown("### AI multi-clip generator")
-            st.caption("Create several highlight clips from this uploaded video without leaving Quick Editor.")
-            quick_count=st.slider("How many clips do you want?",1,5,2,key="quick_ai_clip_count")
-            quick_length=st.slider("Length of each clip (seconds)",15,90,35,5,key="quick_ai_clip_length")
-            quick_language=st.selectbox("Audio / transcription language",["Auto detect","English","Urdu","Hindi","Arabic","Spanish","French"],key="quick_ai_language")
-            quick_subtitles=st.checkbox("Add subtitles to the generated clips?",value=False,key="quick_ai_subtitles")
-            st.caption("Subtitles are OFF unless you turn this on. Language detection is automatic when Auto detect is selected.")
-            if st.button("Generate AI clips",type="primary",key="quick_generate_ai_clips"):
-                try:
-                    if total>1800: raise RuntimeError("Free cloud limit: 30-minute videos.")
-                    with st.spinner("Transcribing audio and finding the best highlights..."):
-                        quick_segs=transcribe(client,video,work,quick_language)
-                        if not quick_segs: raise RuntimeError("No speech was detected in this video.")
-                        quick_clips,quick_analysis,quick_engine=rank(quick_segs,total,client,target_count=quick_count,target_length=quick_length)
-                        if not quick_clips: raise RuntimeError("No suitable speech highlights were found. Try a longer clip length or another video.")
-                        st.session_state["quick_editor_transcript"]=" ".join(z["text"] for z in quick_segs)
-                        st.session_state["quick_editor_ai_analysis"]=quick_analysis
-                        st.caption(f"Highlight selection: {quick_engine}")
-                        for qi,qclip in enumerate(quick_clips,1):
-                            qout=work/f"quick_ai_clip_{qi}.mp4"
-                            render(video,qclip,quick_segs,qout,work,ratio="9:16",burn=quick_subtitles)
-                            qdata=qout.read_bytes()
-                            st.markdown(f"**Clip {qi} — {qclip['start']:.1f}s to {qclip['end']:.1f}s · Score {qclip.get('ai_score',0)}/100**")
-                            if qclip.get("title"): st.write(qclip["title"])
-                            st.video(qdata)
-                            st.download_button(f"Download AI clip {qi}",qdata,file_name=f"clipify_ai_{qi}.mp4",mime="video/mp4",key=f"quick_ai_download_{qi}")
-                except Exception as exc:
-                    st.error(f"AI clip generation failed: {exc}")
-            st.divider()
             st.markdown("### Single-clip manual editor")
             start=st.number_input("Start seconds",0.0,float(max(0,total-.2)),0.0)
             end=st.number_input("End seconds",.2,float(total),float(total))
             ratio=st.selectbox("Aspect ratio",["9:16","1:1","4:5","16:9"],key="edit_ratio")
             speed=st.select_slider("Speed",[.5,.75,1.0,1.25,1.5,2.0],value=1.0)
             brightness=st.slider("Brightness",-.3,.3,0.0,.05); contrast=st.slider("Contrast",.5,1.8,1.0,.05); saturation=st.slider("Saturation",0.0,2.0,1.0,.1)
+            st.markdown("### Automatic subtitles")
+            auto_subtitles=st.checkbox("Generate and add subtitles automatically?",value=False,key="quick_manual_auto_subtitles")
+            subtitle_language="Auto detect"
+            if auto_subtitles:
+                subtitle_language=st.selectbox("Subtitle language",["Auto detect","English","Urdu","Hindi","Arabic","Spanish","French"],key="quick_manual_subtitle_language")
+                st.caption("Clipify will transcribe the selected portion and burn the subtitles into your edited video. Leave this unchecked for no subtitles.")
 
             st.markdown("### Text that stays for the whole video")
             brand=st.text_input("Channel name / permanent title",placeholder="e.g. My Gaming Channel")
@@ -294,6 +271,22 @@ with tab2:
                 try:
                     w,h={"9:16":(1080,1920),"1:1":(1080,1080),"4:5":(1080,1350),"16:9":(1920,1080)}[ratio]
                     vf=[f"setpts=PTS/{speed}",f"scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h}",f"eq=brightness={brightness}:contrast={contrast}:saturation={saturation}"]
+                    if auto_subtitles:
+                        with st.spinner("Generating subtitles for the selected video section..."):
+                            subtitle_segments=transcribe(client,video,work,subtitle_language)
+                        subtitle_rows=[]; subtitle_index=1
+                        for segment in subtitle_segments:
+                            if segment["end"]<=start or segment["start"]>=end: continue
+                            sub_a=max(0.0,(segment["start"]-start)/speed)
+                            sub_b=min((end-start)/speed,(segment["end"]-start)/speed)
+                            if sub_b<=sub_a: continue
+                            subtitle_rows.extend([str(subtitle_index),f"{srtstamp(sub_a)} --> {srtstamp(max(sub_a+0.15,sub_b))}",segment["text"],""])
+                            subtitle_index+=1
+                        if not subtitle_rows: raise RuntimeError("No speech was detected in the selected video section, so subtitles could not be generated.")
+                        subtitle_file=work/"quick_editor_subtitles.srt"
+                        subtitle_file.write_text("\\n".join(subtitle_rows),encoding="utf-8")
+                        subtitle_path=subtitle_file.as_posix().replace(":","\\\\:").replace("'","\\\\'")
+                        vf.append(f"subtitles='{subtitle_path}':force_style='FontName=DejaVu Sans,FontSize=18,Bold=1,Outline=2,Alignment=2,MarginV=90'")
                     def add_textfile(text_value,filename):
                         p=work/filename; p.write_text(text_value,encoding="utf-8"); return p.as_posix()
                     def ff_color(value):
