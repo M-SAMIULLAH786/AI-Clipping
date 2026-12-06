@@ -883,19 +883,24 @@ with tab_transcript:
                             if seg["start"]>=total_for_avatar: raise RuntimeError(f"Avatar segment {ai}: start time is beyond the final video duration ({total_for_avatar:.1f}s).")
                             seg["end"]=min(seg["end"],total_for_avatar)
                         if total_for_avatar>300: raise RuntimeError("Anime avatar rendering is limited to 5 minutes per export on free CPU hosting. Disable the avatar or shorten the video.")
-                        avatar_dir,avatar_frames=create_anime_avatar_frames(narration,work,avatar_gender,total_for_avatar,avatar_style,12)
+                        avatar_id=f"{avatar_style.lower()}_{avatar_gender.lower()}"
+                        avatar_dir,avatar_frames=create_avatar_frames(narration,work,avatar_id,total_for_avatar,12)
                         avatar_input=work/"avatar_%06d.png"
                         avatar_video=work/"anime_avatar_composite.mp4"
                         n=len(avatar_segments)
                         filters=[]
+                        probe=subprocess.run(["ffprobe","-v","error","-select_streams","v:0","-show_entries","stream=width","-of","csv=p=0",str(final_video)],capture_output=True,text=True)
+                        video_width=int(probe.stdout.strip()) if probe.returncode==0 and probe.stdout.strip().isdigit() else 720
+                        avatar_width=max(96,int(video_width*avatar_size_pct/100))
+                        corner_margin=max(12,int(video_width*.02))
                         filters.append(f"[1:v]scale={avatar_width}:-1[avatar_scaled]")
                         if n>1:
                             filters.append(f"[avatar_scaled]split={n}"+ "".join(f"[av{i}]" for i in range(n)))
                         for ai,seg in enumerate(avatar_segments):
                             src=f"[av{ai}]" if n>1 else "[avatar_scaled]"
                             dst=f"[v{ai}]"
-                            x={"Bottom right":"W-w-28","Bottom left":"28","Top right":"W-w-28","Top left":"28"}[seg["corner"]]
-                            y={"Bottom right":"H-h-28","Bottom left":"H-h-28","Top right":"28","Top left":"28"}[seg["corner"]]
+                            x={"Bottom right":f"W-w-{corner_margin}","Bottom left":str(corner_margin),"Top right":f"W-w-{corner_margin}","Top left":str(corner_margin)}[seg["corner"]]
+                            y={"Bottom right":f"H-h-{corner_margin}","Bottom left":f"H-h-{corner_margin}","Top right":str(corner_margin),"Top left":str(corner_margin)}[seg["corner"]]
                             main_stream="[0:v]" if ai==0 else f"[v{ai-1}]"
                             filters.append(f"{main_stream}{src}overlay=x={x}:y={y}:eof_action=pass:enable='between(t,{seg['start']:.3f},{seg['end']:.3f})'{dst}")
                         filters.append(f"[v{n-1}]null[outv]")
