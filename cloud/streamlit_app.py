@@ -1,234 +1,170 @@
-from __future__ import annotations
-
-import json
-import re
-import shutil
-import subprocess
-import tempfile
+import re, json, shutil, subprocess, tempfile, xml.etree.ElementTree as ET
 from pathlib import Path
-
+import requests
 import streamlit as st
 from groq import Groq
 
-st.set_page_config(page_title="AI-Clipping Studio", page_icon="🎬", layout="wide")
-
-st.markdown("""
-<style>
-.block-container {max-width: 1180px; padding-top: 2rem;}
-.hero {padding: 1.4rem 1.6rem; border: 1px solid rgba(128,128,128,.25); border-radius: 18px; margin-bottom: 1.2rem;}
-.hero h1 {margin:0 0 .35rem 0;}
-.muted {opacity:.72;}
-</style>
-""", unsafe_allow_html=True)
-
-st.markdown('<div class="hero"><h1>🎬 AI-Clipping Studio</h1><div class="muted">Turn a long video into captioned vertical clips using Groq transcription and FFmpeg.</div></div>', unsafe_allow_html=True)
+st.set_page_config(page_title="Clipify AI Cloud Studio",page_icon="🎬",layout="wide")
+st.title("🎬 Clipify AI — Cloud Studio")
+st.caption("Free browser edition with AI clipping, quick editing and trend-derived hashtag ideas.")
 
 with st.sidebar:
     st.header("Clip settings")
-    clip_count = st.slider("Number of clips", 1, 5, 3)
-    clip_length = st.slider("Target clip length (seconds)", 20, 60, 35, 5)
-    language = st.selectbox("Audio language", ["Auto detect", "English", "Urdu", "Hindi", "Spanish", "French", "Arabic"])
-    st.caption("Cloud MVP: short videos work best. Very large videos may exceed the cloud runtime limits.")
-    st.divider()
-    st.caption("Your Groq API key is read from Streamlit Secrets and is never saved in this repository.")
+    count=st.slider("Number of clips",1,5,3)
+    clip_len=st.slider("Clip length (seconds)",15,90,35,5)
+    lang=st.selectbox("Language",["Auto detect","English","Urdu","Hindi","Arabic","Spanish","French"])
 
-def run_ffmpeg(args: list[str]) -> None:
-    proc = subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", *args],
-                          capture_output=True, text=True)
-    if proc.returncode:
-        raise RuntimeError(proc.stderr[-2500:] or "FFmpeg processing failed.")
+def ff(args):
+    exe=shutil.which("ffmpeg")
+    if not exe: raise RuntimeError("FFmpeg is missing.")
+    p=subprocess.run([exe,"-hide_banner","-loglevel","error","-y",*args],capture_output=True,text=True)
+    if p.returncode: raise RuntimeError(p.stderr[-2000:])
+def dur(p):
+    r=subprocess.run(["ffprobe","-v","error","-show_entries","format=duration","-of","default=noprint_wrappers=1:nokey=1",str(p)],capture_output=True,text=True)
+    if r.returncode: raise RuntimeError("Invalid video.")
+    return float(r.stdout.strip())
+def transcribe(client,video,work):
+    audio=work/"audio.mp3"; ff(["-i",str(video),"-vn","-ac","1","-ar","16000","-b:a","48k",str(audio)])
+    folder=work/"chunks"; folder.mkdir(); ff(["-i",str(audio),"-f","segment","-segment_time","480","-c","copy",str(folder/"p_%03d.mp3")])
+    code={"English":"en","Urdu":"ur","Hindi":"hi","Arabic":"ar","Spanish":"es","French":"fr"}.get(lang)
+    out=[]; offset=0.0
+    for part in sorted(folder.glob("p_*.mp3")):
+        if part.stat().st_size>24*1024*1024: raise RuntimeError("Audio chunk too large. Use a shorter video.")
+        with part.open("rb") as f:
+            r=client.audio.transcriptions.create(file=(part.name,f.read()),model="whisper-large-v3-turbo",response_format="verbose_json",timestamp_granularities=["segment"],language=code,temperature=0)
+        for x in (getattr(r,"segments",None) or []):
+            get=lambda k,d=None: x.get(k,d) if isinstance(x,dict) else getattr(x,k,d)
+            a=float(get("start",0))+offset; b=float(get("end",a))+offset; t=str(get("text","")).strip()
+            if t and b>a: out.append({"start":a,"end":b,"text":t})
+        offset+=dur(part)
+    return out
+def rank(segs,total):
+    hooks={"secret":2,"never":1.4,"mistake":1.8,"shocking":2,"amazing":1.2,"important":1,"best":1,"truth":1.5,"why":.8,"how":.7,"problem":1,"solution":1}
+    cand=[]
+    for start in range(0,max(1,int(total-clip_len+1)),max(6,clip_len//3)):
+        end=min(total,start+clip_len); chosen=[x for x in segs if x["end"]>start and x["start"]<end]
+        words=re.findall(r"\b[\w']+\b"," ".join(x["text"] for x in chosen).lower())
+        if len(words)<10: continue
+        score=sum(v for k,v in hooks.items() if k in words)+min(len(words)/45,2)
+        cand.append({"start":start,"end":end,"score":score,"text":" ".join(x["text"] for x in chosen)})
+    selected=[]
+    for x in sorted(cand,key=lambda z:z["score"],reverse=True):
+        if all(x["end"]<=y["start"] or x["start"]>=y["end"] for y in selected): selected.append(x)
+        if len(selected)>=count: break
+    return sorted(selected,key=lambda z:z["start"])
+def srtstamp(v):
+    ms=int(v*1000); h,ms=divmod(ms,3600000); m,ms=divmod(ms,60000); s,ms=divmod(ms,1000)
+    return f"{h:02}:{m:02}:{s:02},{ms:03}"
+def render(video,x,segs,out,work,ratio,burn):
+    srt=work/"captions.srt"; rows=[]; n=1
+    for z in segs:
+        if z["end"]<=x["start"] or z["start"]>=x["end"]: continue
+        a=max(0,z["start"]-x["start"]); b=min(x["end"]-x["start"],z["end"]-x["start"])
+        rows += [str(n),f"{srtstamp(a)} --> {srtstamp(max(a+.15,b))}",z["text"],""]; n+=1
+    srt.write_text("\n".join(rows),encoding="utf-8")
+    w,h={"9:16":(1080,1920),"1:1":(1080,1080),"4:5":(1080,1350),"16:9":(1920,1080)}[ratio]
+    vf=f"scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h}"
+    if burn:
+        sub=srt.as_posix().replace(":","\\:").replace("'","\\'")
+        vf+=f",subtitles='{sub}':force_style='FontName=DejaVu Sans,FontSize=18,Bold=1,Outline=2,Alignment=2,MarginV=90'"
+    ff(["-ss",str(x["start"]),"-i",str(video),"-t",str(x["end"]-x["start"]),"-vf",vf,"-c:v","libx264","-preset","veryfast","-crf","23","-c:a","aac","-movflags","+faststart",str(out)])
 
-def get_duration(path: Path) -> float:
-    proc = subprocess.run(
-        ["ffprobe", "-v", "error", "-show_entries", "format=duration",
-         "-of", "default=noprint_wrappers=1:nokey=1", str(path)],
-        capture_output=True, text=True
-    )
-    if proc.returncode:
-        raise RuntimeError("Could not read video duration. Please upload a valid video.")
-    return float(proc.stdout.strip())
+@st.cache_data(ttl=1800,show_spinner=False)
+def trends(region):
+    url=f"https://trends.google.com/trending/rss?geo={region}"
+    r=requests.get(url,timeout=12,headers={"User-Agent":"Mozilla/5.0"}); r.raise_for_status()
+    root=ET.fromstring(r.content); topics=[x.findtext("title","").strip() for x in root.findall(".//item")]
+    return [x for x in topics if x][:25],url
+def trend_tags(items):
+    return ["#"+"".join(w.title() for w in re.findall(r"[A-Za-z0-9]+",x)[:4]) for x in items if re.findall(r"[A-Za-z0-9]+",x)]
 
-def transcribe_audio(client: Groq, audio_path: Path, lang: str) -> list[dict]:
-    """Split audio into 10-minute chunks to stay below transcription upload limits."""
-    chunk_dir = audio_path.parent / "audio_chunks"
-    chunk_dir.mkdir()
-    run_ffmpeg(["-i", str(audio_path), "-f", "segment", "-segment_time", "600",
-                "-c", "copy", str(chunk_dir / "part_%03d.mp3")])
-    chunks = sorted(chunk_dir.glob("part_*.mp3"))
-    all_segments: list[dict] = []
-    offset = 0.0
-    language_code = {"English":"en", "Urdu":"ur", "Hindi":"hi", "Spanish":"es",
-                     "French":"fr", "Arabic":"ar"}.get(lang)
-    for part in chunks:
-        part_duration = get_audio_duration(part)
-        if part.stat().st_size > 24 * 1024 * 1024:
-            raise RuntimeError("An audio chunk is still larger than 24 MB. Try a shorter or lower-bitrate source video.")
-        with part.open("rb") as audio:
-            result = client.audio.transcriptions.create(
-                file=(part.name, audio.read()),
-                model="whisper-large-v3-turbo",
-                response_format="verbose_json",
-                timestamp_granularities=["segment"],
-                language=language_code,
-                temperature=0,
-            )
-        for item in (getattr(result, "segments", None) or []):
-            # Groq SDK versions may expose segments as model objects or dictionaries.
-            def field(name: str, default=None):
-                return item.get(name, default) if isinstance(item, dict) else getattr(item, name, default)
-            start = float(field("start", 0)) + offset
-            end = float(field("end", start)) + offset
-            text = str(field("text", "")).strip()
-            if text and end > start:
-                all_segments.append({"start": start, "end": end, "text": text})
-        offset += part_duration
-    return all_segments
-
-def get_audio_duration(path: Path) -> float:
-    proc = subprocess.run(
-        ["ffprobe", "-v", "error", "-show_entries", "format=duration",
-         "-of", "default=noprint_wrappers=1:nokey=1", str(path)],
-        capture_output=True, text=True
-    )
-    return float(proc.stdout.strip())
-
-HOOK_WORDS = {
-    "secret": 2.2, "never": 1.4, "mistake": 1.8, "shocking": 2.0,
-    "amazing": 1.2, "important": 1.0, "best": 1.0, "worst": 1.0,
-    "truth": 1.6, "why": 0.8, "how": 0.7, "imagine": 1.2,
-    "actually": 0.8, "remember": 0.8, "finally": 0.8, "problem": 1.0,
-    "solution": 1.0, "but": 0.4, "because": 0.3, "free": 0.6,
-}
-
-def rank_windows(segments: list[dict], duration: float, target: int, count: int) -> list[dict]:
-    candidates = []
-    step = max(8, target // 3)
-    for start in range(0, max(1, int(duration - target + 1)), step):
-        end = min(duration, start + target)
-        chosen = [s for s in segments if s["end"] > start and s["start"] < end]
-        if not chosen:
-            continue
-        text = " ".join(s["text"] for s in chosen)
-        words = re.findall(r"\b[\w']+\b", text.lower())
-        if len(words) < 12:
-            continue
-        score = sum(weight for word, weight in HOOK_WORDS.items() if word in words)
-        score += min(len(words) / 45, 2.0)
-        score += min(len(set(words)) / 35, 1.0)
-        # Small preference for clips with a clear spoken opening and closing.
-        score += 0.5 if text.strip().endswith((".", "!", "?")) else 0
-        candidates.append({"start": float(start), "end": float(end), "text": text, "score": score})
-    selected = []
-    for item in sorted(candidates, key=lambda x: x["score"], reverse=True):
-        if all(item["end"] <= old["start"] or item["start"] >= old["end"] for old in selected):
-            selected.append(item)
-        if len(selected) >= count:
-            break
-    return sorted(selected, key=lambda x: x["start"])
-
-def make_srt(segments: list[dict], start: float, end: float, path: Path) -> None:
-    lines = []
-    idx = 1
-    for seg in segments:
-        if seg["end"] <= start or seg["start"] >= end:
-            continue
-        a = max(0, seg["start"] - start)
-        b = min(end - start, seg["end"] - start)
-        text = re.sub(r"\s+", " ", seg["text"]).strip()
-        if not text:
-            continue
-        def stamp(value: float) -> str:
-            ms = int(value * 1000)
-            h, ms = divmod(ms, 3600000)
-            m, ms = divmod(ms, 60000)
-            s, ms = divmod(ms, 1000)
-            return f"{h:02}:{m:02}:{s:02},{ms:03}"
-        lines.extend([str(idx), f"{stamp(a)} --> {stamp(max(a + .2, b))}", text, ""])
-        idx += 1
-    path.write_text("\n".join(lines), encoding="utf-8")
-
-def render_clip(video: Path, clip: dict, segments: list[dict], out: Path, work: Path) -> None:
-    srt = work / f"{out.stem}.srt"
-    make_srt(segments, clip["start"], clip["end"], srt)
-    # Escape characters required by FFmpeg's subtitles filter.
-    subtitle_path = srt.as_posix().replace(":", r"\:").replace("'", r"\'")
-    vf = (
-        "scale=1080:1920:force_original_aspect_ratio=increase,"
-        "crop=1080:1920,"
-        f"subtitles='{subtitle_path}':force_style='FontName=DejaVu Sans,FontSize=16,"
-        "Bold=1,Outline=2,Shadow=1,Alignment=2,MarginV=100'"
-    )
-    run_ffmpeg(["-ss", f"{clip['start']:.3f}", "-i", str(video),
-                "-t", f"{clip['end']-clip['start']:.3f}",
-                "-vf", vf, "-c:v", "libx264", "-preset", "veryfast",
-                "-crf", "23", "-c:a", "aac", "-b:a", "128k",
-                "-movflags", "+faststart", str(out)])
-
-def main() -> None:
-    try:
-        api_key = st.secrets["GROQ_API_KEY"]
-    except Exception:
-        st.error("Groq API key is missing. Add GROQ_API_KEY in Streamlit app Settings → Secrets.")
-        st.code('GROQ_API_KEY = "gsk_your_key_here"', language="toml")
-        st.stop()
-
-    uploaded = st.file_uploader("Upload a video", type=["mp4", "mov", "mkv", "webm", "avi", "m4v"])
-    if uploaded:
-        st.video(uploaded)
-        st.caption(f"{uploaded.name} · {uploaded.size / (1024*1024):.1f} MB")
-    if st.button("✨ Find highlights and create Shorts", type="primary", disabled=uploaded is None, use_container_width=True):
-        client = Groq(api_key=api_key)
-        progress = st.progress(0, text="Preparing video...")
+try: api=st.secrets["GROQ_API_KEY"]
+except Exception:
+    st.error("Add GROQ_API_KEY in Streamlit Settings → Secrets."); st.code('GROQ_API_KEY = "gsk_your_key_here"'); st.stop()
+client=Groq(api_key=api)
+tab1,tab2,tab3,tab4=st.tabs(["Create Clips","Quick Editor","Hashtag Studio","Feature Map"])
+with tab1:
+    ratio=st.selectbox("Output ratio",["9:16","1:1","4:5","16:9"])
+    burn=st.checkbox("Burn subtitles",True)
+    upload=st.file_uploader("Upload video",type=["mp4","mov","mkv","webm","avi","m4v"])
+    if upload: st.video(upload)
+    if st.button("Find highlights and create clips",type="primary",disabled=upload is None):
         try:
-            with tempfile.TemporaryDirectory(prefix="ai_clipping_") as tmp:
-                work = Path(tmp)
-                video = work / Path(uploaded.name).name
-                video.write_bytes(uploaded.getvalue())
-                duration = get_duration(video)
-                if duration < 20:
-                    st.error("Please upload a video at least 20 seconds long.")
-                    st.stop()
-                if duration > 3600:
-                    st.error("For this cloud MVP, videos are limited to 60 minutes.")
-                    st.stop()
-                progress.progress(10, text="Extracting audio...")
-                audio = work / "audio.mp3"
-                run_ffmpeg(["-i", str(video), "-vn", "-ac", "1", "-ar", "16000",
-                            "-b:a", "48k", str(audio)])
-                progress.progress(25, text="Transcribing with Groq Whisper...")
-                segments = transcribe_audio(client, audio, language)
-                if not segments:
-                    st.error("No speech was detected. Try a video with clearer spoken audio.")
-                    st.stop()
-                progress.progress(55, text="Ranking highlight moments...")
-                clips = rank_windows(segments, duration, clip_length, clip_count)
-                if not clips:
-                    st.error("Couldn't find enough spoken moments. Try another video or a longer clip length.")
-                    st.stop()
-                progress.progress(65, text="Rendering vertical clips and captions...")
-                results = []
-                for index, clip in enumerate(clips, 1):
-                    out = work / f"short_{index:02}.mp4"
-                    render_clip(video, clip, segments, out, work)
-                    results.append((out.read_bytes(), clip))
-                    progress.progress(65 + int(35 * index / len(clips)), text=f"Rendered clip {index}/{len(clips)}")
-                st.success(f"Created {len(results)} vertical Shorts.")
-                for index, (data, clip) in enumerate(results, 1):
-                    st.subheader(f"Short {index} · {clip['start']:.0f}s–{clip['end']:.0f}s")
-                    st.video(data)
-                    st.caption(f"Highlight score: {clip['score']:.2f} · {clip['text'][:350]}")
-                    st.download_button(
-                        f"⬇️ Download Short {index}",
-                        data=data,
-                        file_name=f"ai_short_{index}.mp4",
-                        mime="video/mp4",
-                        key=f"download_{index}",
-                        use_container_width=True,
-                    )
-        except Exception as exc:
-            st.error(f"Processing failed: {exc}")
-            st.info("Check the Groq API key, uploaded video format, and available cloud resources.")
-
-st.divider()
-st.caption("AI-Clipping Cloud MVP · Groq Whisper transcription · FFmpeg vertical rendering")
-main()
+            with tempfile.TemporaryDirectory() as td:
+                work=Path(td); video=work/Path(upload.name).name; video.write_bytes(upload.getvalue())
+                total=dur(video)
+                if total>1800: st.error("Free cloud limit: 30-minute videos."); st.stop()
+                segs=transcribe(client,video,work)
+                if not segs: st.error("No speech detected."); st.stop()
+                st.session_state["transcript"]=" ".join(x["text"] for x in segs)
+                clips=rank(segs,total)
+                for i,x in enumerate(clips,1):
+                    out=work/f"clip_{i}.mp4"; render(video,x,segs,out,work,ratio,burn); data=out.read_bytes()
+                    st.subheader(f"Clip {i} · {x['start']}s–{x['end']}s"); st.video(data)
+                    st.download_button(f"Download clip {i}",data,file_name=f"clipify_{i}.mp4",mime="video/mp4",key=f"dl_{i}")
+                st.success(f"Created {len(clips)} clips.")
+        except Exception as e: st.error(f"Processing failed: {e}")
+with tab2:
+    st.caption("Lightweight trim, crop, speed and colour editor. Not the original multi-track timeline.")
+    source=st.file_uploader("Choose clip",type=["mp4","mov","mkv","webm"],key="edit")
+    if source:
+        with tempfile.TemporaryDirectory() as td:
+            work=Path(td); video=work/Path(source.name).name; video.write_bytes(source.getvalue()); total=dur(video)
+            start=st.number_input("Start seconds",0.0,float(max(0,total-.2)),0.0)
+            end=st.number_input("End seconds",.2,float(total),float(total))
+            ratio=st.selectbox("Aspect ratio",["9:16","1:1","4:5","16:9"],key="edit_ratio")
+            speed=st.select_slider("Speed",[.5,.75,1.0,1.25,1.5,2.0],value=1.0)
+            brightness=st.slider("Brightness",-.3,.3,0.0,.05); contrast=st.slider("Contrast",.5,1.8,1.0,.05); saturation=st.slider("Saturation",0.0,2.0,1.0,.1)
+            overlay=st.text_input("Text overlay")
+            if st.button("Render edit",disabled=end<=start):
+                w,h={"9:16":(1080,1920),"1:1":(1080,1080),"4:5":(1080,1350),"16:9":(1920,1080)}[ratio]
+                vf=f"setpts=PTS/{speed},scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},eq=brightness={brightness}:contrast={contrast}:saturation={saturation}"
+                if overlay.strip():
+                    safe=overlay.replace("\","\\").replace(":","\\:").replace("'","\\'")
+                    vf+=f",drawtext=text='{safe}':fontcolor=white:fontsize=48:borderw=3:bordercolor=black:x=(w-text_w)/2:y=h*0.78"
+                try:
+                    out=work/"edited.mp4"; ff(["-ss",str(start),"-i",str(video),"-t",str(end-start),"-vf",vf,"-c:v","libx264","-preset","veryfast","-crf","23","-c:a","aac",str(out)])
+                    data=out.read_bytes(); st.video(data); st.download_button("Download edited clip",data,file_name="clipify_edited.mp4",mime="video/mp4")
+                except Exception as e: st.error(str(e))
+with tab3:
+    platform=st.selectbox("Platform",["TikTok","Instagram Reels","YouTube Shorts"])
+    transcript=st.text_area("Paste transcript or describe video",value=st.session_state.get("transcript",""),height=160)
+    if st.button("Generate AI title, description and hashtags",disabled=not transcript.strip()):
+        try:
+            prompt=f"Create {platform} metadata. Return ONLY JSON keys title, description, hashtags array, tags array. Do not claim trending. Transcript: {transcript[:9000]}"
+            r=client.chat.completions.create(model="llama-3.1-8b-instant",messages=[{"role":"user","content":prompt}],temperature=.4,max_tokens=850)
+            raw=(r.choices[0].message.content or "{}").strip().replace(chr(96)*3+"json","").replace(chr(96)*3,"")
+            data=json.loads(raw); st.session_state["meta"]=data
+        except Exception as e: st.error(f"Metadata generation failed: {e}")
+    if "meta" in st.session_state:
+        m=st.session_state["meta"]; st.text_input("Title",m.get("title","")); st.text_area("Description",m.get("description",""))
+        st.text_area("AI hashtags (not live trend data)"," ".join("#"+str(x).lstrip("#").replace(" ","") for x in m.get("hashtags",[])))
+        st.write("Related tags:",", ".join(m.get("tags",[])))
+    st.divider(); st.caption("Live trend source: Google Trends RSS. These are search topics converted into hashtag ideas, NOT official TikTok or Instagram hashtag rankings.")
+    region=st.selectbox("Region",["Pakistan (PK)","Worldwide (US)","India (IN)","United Kingdom (GB)"])
+    if st.button("Refresh trend topics"): trends.clear()
+    try:
+        topics,url=trends(region[-3:-1]); ideas=trend_tags(topics)
+        st.write("   ".join(ideas))
+        st.dataframe([{"Trending search topic":a,"Hashtag idea":b} for a,b in zip(topics,ideas)],use_container_width=True,hide_index=True)
+        st.markdown(f"[Open trend feed]({url})")
+    except Exception: st.warning("Trend feed temporarily unavailable; AI-generated tags are still available.")
+with tab4:
+    st.markdown("""
+| Original repo feature | Cloud edition |
+|---|---|
+| AI highlight detection and transcription | Included via Groq Whisper + lightweight ranking |
+| Vertical, square and landscape exports | Included |
+| Subtitle burn-in | Included, static style |
+| AI titles, descriptions, hashtags and tags | Included |
+| Trending discovery | Google Trends RSS-derived ideas, not platform rankings |
+| Trim, speed, colour and text overlay | Lightweight single-clip editor |
+| Multi-track timeline, split, undo/redo | Not implemented |
+| Face/body tracking and dual-speaker split | Not available in free cloud build |
+| Animated caption presets and karaoke captions | Not implemented |
+| Built-in music and Kokoro narration | Not included |
+| OBS/RTMP live clipping | Not supported on Streamlit Community Cloud |
+| YouTube/Twitch/Kick imports, Clippy and upscaler | Not included |
+""")
+    st.info("Original Flask and desktop files are unchanged. Streamlit Community Cloud cannot host the original Windows/GPU pipeline as-is.")
+    st.warning("Editing or adding hashtags does not grant copyright permission. Use content and music you own or are licensed to use. Repository license: CC BY-NC 4.0.")
