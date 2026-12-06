@@ -1110,6 +1110,15 @@ with tab_director:
     dna_col1,dna_col2=st.columns(2)
     with dna_col1:
         reference_video=st.file_uploader("Creator DNA reference video (your own style)",type=["mp4","mov","mkv","webm","avi","m4v"],key="creator_dna_reference")
+        saved_dna=st.file_uploader("Or import a saved Creator DNA profile",type=["json"],key="import_creator_dna")
+        if saved_dna:
+            try:
+                imported=json.loads(saved_dna.getvalue().decode("utf-8"))
+                if isinstance(imported,dict):
+                    st.session_state["creator_dna_profile"]=imported
+                    st.success("Saved Creator DNA profile loaded.")
+                else: st.error("This JSON file is not a valid Creator DNA profile.")
+            except Exception as e: st.error(f"Could not load Creator DNA JSON: {e}")
         if st.button("🧬 Analyse my Creator DNA",disabled=reference_video is None,key="analyse_creator_dna"):
             try:
                 with tempfile.TemporaryDirectory() as td:
