@@ -125,106 +125,58 @@ def rank(segs,total,client=None,target_count=None,target_length=None):
         if all(x["end"]<=y["start"] or x["start"]>=y["end"] for y in selected): selected.append(x)
         if len(selected)>=target_count: break
     return sorted(selected,key=lambda z:z["start"]),analysis,"Heuristic fallback"
-def create_anime_avatar_frames(audio_path,work,gender,total,style="Anime",fps=12):
-    """Render polished high-resolution transparent avatar frames with smoothed audio-synchronised mouth shapes."""
+def load_avatar_sheet():
+    import base64
+    from io import BytesIO
+    from PIL import Image
+    from avatar_assets import AVATAR_SHEET_B64
+    return Image.open(BytesIO(base64.b64decode(AVATAR_SHEET_B64))).convert("RGBA")
+
+def create_avatar_frames(audio_path,work,avatar_id,total,fps=12):
     import array, math
     from PIL import Image, ImageDraw, ImageFilter
+    sheet=load_avatar_sheet()
+    boxes={"anime_male":(0,0,96,96),"anime_female":(96,0,192,96),"person_male":(0,96,96,192),"person_female":(96,96,192,192)}
+    if avatar_id not in boxes: raise RuntimeError("Please select one of the four available avatar portraits.")
+    portrait=sheet.crop(boxes[avatar_id]).resize((256,256),Image.Resampling.LANCZOS)
     raw=work/"avatar_audio.pcm"
     ff(["-i",str(audio_path),"-vn","-ac","1","-ar","16000","-f","s16le",str(raw)])
     samples=array.array("h"); samples.frombytes(raw.read_bytes())
-    rate=16000
-    frame_count=max(1,int(math.ceil(total*fps)))
-    frame_dir=work/"anime_avatar_frames"; frame_dir.mkdir()
-    female=(gender=="Female")
-    anime=(style=="Anime")
-    # Analyse the exact generated narration, using a short window and adaptive noise floor.
-    hop=max(1,int(rate/fps))
-    energy=[]
-    for i in range(frame_count):
+    rate=16000; hop=max(1,int(rate/fps)); count=max(1,int(math.ceil(total*fps)))
+    energies=[]
+    for i in range(count):
         chunk=samples[i*hop:min(len(samples),(i+1)*hop)]
-        rms=math.sqrt(sum(float(v)*v for v in chunk)/max(1,len(chunk))) if chunk else 0
-        energy.append(rms)
-    active=[v for v in energy if v>90]
-    floor=sorted(active)[max(0,int(len(active)*0.18))] if active else 90
-    peak=sorted(active)[min(len(active)-1,int(len(active)*0.82))] if active else 500
-    threshold=max(100,min(320,floor*1.45))
-    # Smooth envelope to avoid rapid mouth flicker between adjacent frames.
-    smooth=[]
-    for i in range(frame_count):
-        window=energy[max(0,i-1):min(frame_count,i+2)]
-        smooth.append(sum(window)/len(window))
-    S=3
-    W,H=360*S,460*S
-    def xy(box): return tuple(int(v*S) for v in box)
-    for i in range(frame_count):
-        rms=smooth[i]
+        energies.append(math.sqrt(sum(float(v)*v for v in chunk)/max(1,len(chunk))) if chunk else 0.0)
+    active=sorted(v for v in energies if v>70)
+    floor=active[max(0,int(len(active)*.12))] if active else 70
+    peak=active[min(len(active)-1,int(len(active)*.85))] if active else 500
+    threshold=max(85,min(260,floor*1.35))
+    mouth_x=128; mouth_y=132 if avatar_id.startswith("anime") else (151 if avatar_id=="person_male" else 139)
+    frame_dir=work/"selected_avatar_frames"; frame_dir.mkdir()
+    for i in range(count):
+        window=energies[max(0,i-1):min(count,i+2)]; rms=sum(window)/len(window)
         strength=max(0,min(1,(rms-threshold)/max(1,peak-threshold)))
-        # A small dead-band keeps the mouth closed during silence.
-        if rms<threshold: mouth=0
-        elif strength<0.28: mouth=1
-        elif strength<0.62: mouth=2
-        else: mouth=3
-        im=Image.new("RGBA",(W,H),(0,0,0,0))
-        d=ImageDraw.Draw(im)
-        # Soft shoulder silhouette and layered clothing.
-        d.ellipse(xy((32,300,328,545)),fill=(24,28,48,255))
-        coat=(104,74,156,255) if female else (48,91,151,255)
-        d.ellipse(xy((42,305,318,555)),fill=coat)
-        d.polygon([xy((128,315)),xy((180,390)),xy((232,315)),xy((282,460)),xy((78,460))],fill=(248,247,255,255))
-        d.polygon([xy((128,315)),xy((180,390)),xy((232,315)),xy((210,460)),xy((150,460))],fill=(222,224,245,255))
-        # Hair silhouette, neck and softly shaded face.
-        hair=(47,31,69,255) if female else (30,39,62,255)
-        d.ellipse(xy((66,20,294,315)),fill=hair)
-        if female:
-            d.polygon([xy((82,100)),xy((48,340)),xy((112,300)),xy((125,125))],fill=hair)
-            d.polygon([xy((278,95)),xy((316,340)),xy((250,305)),xy((238,125))],fill=hair)
-        d.rounded_rectangle(xy((151,265,209,350)),radius=18*S,fill=(220,151,132,255))
-        # Face gradient layer for more dimensional illustration.
-        face=Image.new("RGBA",(W,H),(0,0,0,0)); fd=ImageDraw.Draw(face)
-        fd.ellipse(xy((91,52,269,300)),fill=(255,222,202,255))
-        fd.ellipse(xy((101,62,259,290)),fill=(255,232,218,255))
-        im=Image.alpha_composite(im,face); d=ImageDraw.Draw(im)
-        # Detailed fringe and side locks.
-        d.pieslice(xy((77,12,283,186)),180,360,fill=hair)
-        d.polygon([xy((92,126)),xy((120,60)),xy((145,146)),xy((177,52)),xy((197,145)),xy((237,61)),xy((267,132)),xy((252,174)),xy((105,171))],fill=hair)
-        # Hair shine strokes.
-        shine=(105,82,125,255) if female else (85,104,140,255)
-        for pts in [[(112,66),(135,38),(155,42)],[(180,52),(202,32),(225,44)],[(245,90),(259,118),(252,142)]]:
-            d.line([tuple(v*S for v in p) for p in pts],fill=shine,width=4*S)
-        # Eyes differ subtly by style; both remain expressive and polished.
-        if anime:
-            for ex in (137,223):
-                d.ellipse(xy((ex-19,153,ex+19,198)),fill=(255,255,255,255))
-                d.ellipse(xy((ex-12,160,ex+12,194)),fill=(43,83,130,255))
-                d.ellipse(xy((ex-7,165,ex+7,190)),fill=(24,43,75,255))
-                d.ellipse(xy((ex-5,165,ex+1,174)),fill=(255,255,255,255))
-                d.arc(xy((ex-22,145,ex+22,198)),190,345,fill=hair,width=5*S)
+        state=0 if rms<threshold else (1 if strength<.28 else (2 if strength<.62 else 3))
+        frame=portrait.copy(); skin_samples=[]
+        for yy in range(mouth_y-12,mouth_y-5):
+            for xx in range(mouth_x-12,mouth_x+13):
+                px=portrait.getpixel((xx,yy))
+                if px[3]>180 and max(px[:3])-min(px[:3])<90 and px[0]>150: skin_samples.append(px[:3])
+        skin=tuple(int(sum(p[k] for p in skin_samples)/max(1,len(skin_samples))) for k in range(3)) if skin_samples else (245,190,170)
+        patch=Image.new("RGBA",frame.size,(0,0,0,0)); pd=ImageDraw.Draw(patch)
+        pd.ellipse((mouth_x-19,mouth_y-11,mouth_x+19,mouth_y+12),fill=skin+(255,))
+        patch=patch.filter(ImageFilter.GaussianBlur(3))
+        frame=Image.alpha_composite(frame,patch); d=ImageDraw.Draw(frame)
+        if state==0: d.arc((mouth_x-16,mouth_y-5,mouth_x+16,mouth_y+10),10,170,fill=(126,55,64,255),width=3)
+        elif state==1: d.ellipse((mouth_x-8,mouth_y-2,mouth_x+8,mouth_y+4),fill=(105,34,49,255))
+        elif state==2:
+            d.ellipse((mouth_x-10,mouth_y-7,mouth_x+10,mouth_y+9),fill=(91,27,43,255))
+            d.ellipse((mouth_x-6,mouth_y-5,mouth_x+6,mouth_y-1),fill=(250,151,158,255))
         else:
-            for ex in (140,220):
-                d.ellipse(xy((ex-12,164,ex+12,184)),fill=(255,255,255,255))
-                d.ellipse(xy((ex-7,166,ex+7,182)),fill=(55,76,94,255))
-                d.ellipse(xy((ex-3,166,ex+2,172)),fill=(255,255,255,255))
-                d.line([(int((ex-15)*S),int(160*S)),(int((ex+15)*S),int(160*S))],fill=hair,width=4*S)
-        d.arc(xy((116,138,158,158)),190,340,fill=hair,width=4*S)
-        d.arc(xy((202,138,244,158)),190,340,fill=hair,width=4*S)
-        d.ellipse(xy((177,205,183,212)),fill=(208,139,127,255))
-        # Speech-driven mouth shapes: closed, narrow, open and rounded.
-        if mouth==0:
-            d.arc(xy((160,216,200,246)),10,170,fill=(139,58,72,255),width=5*S)
-        elif mouth==1:
-            d.ellipse(xy((169,222,191,231)),fill=(116,39,58,255))
-        elif mouth==2:
-            d.ellipse(xy((165,218,195,244)),fill=(103,32,52,255))
-            d.ellipse(xy((170,221,190,229)),fill=(250,145,157,255))
-        else:
-            d.ellipse(xy((163,214,197,253)),fill=(95,27,50,255))
-            d.ellipse(xy((169,218,191,230)),fill=(255,158,169,255))
-        # Cheek tint and eye glints.
-        blush=(246,145,145,75)
-        d.ellipse(xy((105,207,139,220)),fill=blush); d.ellipse(xy((221,207,255,220)),fill=blush)
-        im=im.resize((360,460),Image.Resampling.LANCZOS)
-        im.save(frame_dir/f"avatar_{i:06d}.png",optimize=True)
-    return frame_dir,frame_count
+            d.ellipse((mouth_x-12,mouth_y-10,mouth_x+12,mouth_y+12),fill=(83,23,42,255))
+            d.ellipse((mouth_x-7,mouth_y-8,mouth_x+7,mouth_y-2),fill=(255,165,171,255))
+        frame.save(frame_dir/f"avatar_{i:06d}.png",optimize=True)
+    return frame_dir,count
 
 def srtstamp(v):
     ms=int(v*1000); h,ms=divmod(ms,3600000); m,ms=divmod(ms,60000); s,ms=divmod(ms,1000)
