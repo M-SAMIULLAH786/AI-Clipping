@@ -881,7 +881,8 @@ with tab_transcript:
                             dst=f"[v{ai}]"
                             x={"Bottom right":"W-w-28","Bottom left":"28","Top right":"W-w-28","Top left":"28"}[seg["corner"]]
                             y={"Bottom right":"H-h-28","Bottom left":"H-h-28","Top right":"28","Top left":"28"}[seg["corner"]]
-                            filters.append(f"[{0 if ai==0 else 'v'+str(ai-1)}:v]{src}overlay=x={x}:y={y}:eof_action=pass:enable='between(t,{seg['start']:.3f},{seg['end']:.3f})'{dst}")
+                            main_stream="[0:v]" if ai==0 else f"[v{ai-1}]"
+                            filters.append(f"{main_stream}{src}overlay=x={x}:y={y}:eof_action=pass:enable='between(t,{seg['start']:.3f},{seg['end']:.3f})'{dst}")
                         filters.append(f"[v{n-1}]null[outv]")
                         fc=";".join(filters)
                         ff(["-i",str(final_video),"-framerate","6","-i",str(avatar_dir/"avatar_%06d.png"),"-filter_complex",fc,"-map","[outv]","-map","0:a?","-c:v","libx264","-preset","veryfast","-crf","23","-c:a","copy","-movflags","+faststart",str(avatar_video)])
