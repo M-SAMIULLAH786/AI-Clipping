@@ -155,7 +155,7 @@ try: api=st.secrets["GROQ_API_KEY"]
 except Exception:
     st.error("Add GROQ_API_KEY in Streamlit Settings → Secrets."); st.code('GROQ_API_KEY = "gsk_your_key_here"'); st.stop()
 client=Groq(api_key=api)
-tab1,tab2,tab_smartcut,tab_transcript,tab3,tab5,tab4=st.tabs(["Create Clips","Quick Editor","AI Smart Cut","Add Transcript","Hashtag Studio","Timeline Editor","Feature Map"])
+tab1,tab2,tab_smartcut,tab_transcript,tab_enhancer,tab3,tab5,tab4=st.tabs(["Create Clips","Quick Editor","AI Smart Cut","Add Transcript","Video Enhancer","Hashtag Studio","Timeline Editor","Feature Map"])
 with tab1:
     ratio=st.selectbox("Output ratio",["9:16","1:1","4:5","16:9"])
     burn=st.checkbox("Burn subtitles",True)
@@ -638,6 +638,78 @@ with tab_transcript:
                     st.download_button("Download narration audio",narration.read_bytes(),file_name="clipify_narration.mp3",mime="audio/mpeg",key="download_voiceover_audio")
             except Exception as exc:
                 st.error(f"Voiceover generation failed: {exc}")
+with tab_enhancer:
+    st.subheader("✨ Video Enhancer")
+    st.caption("Improve the look and playback format of your footage using free FFmpeg filters. This is conventional video processing, not AI super-resolution.")
+    enhance_upload=st.file_uploader("Upload a video to enhance",type=["mp4","mov","mkv","webm","avi","m4v"],key="enhancer_video")
+    if enhance_upload:
+        st.video(enhance_upload)
+        with st.expander("Enhancement settings",expanded=True):
+            enhance_preset=st.selectbox("Enhancement preset",["Natural","Clean & Sharp","Cinematic","Low-light gentle","Vibrant","Custom"],key="enhancer_preset")
+            resolution=st.selectbox("Output resolution",["Keep original","720p","1080p","1440p"],key="enhancer_resolution")
+            fps_choice=st.selectbox("Frame rate",["Keep original","24 FPS","30 FPS","60 FPS"],key="enhancer_fps")
+            col_a,col_b=st.columns(2)
+            with col_a:
+                denoise_video=st.checkbox("Reduce visual noise / grain",value=False,key="enhancer_denoise")
+                sharpen_video=st.slider("Sharpening",0.0,2.0,0.5,0.1,key="enhancer_sharpen")
+                brightness_video=st.slider("Brightness",-.25,.25,0.0,.01,key="enhancer_brightness")
+            with col_b:
+                contrast_video=st.slider("Contrast",.7,1.5,1.0,.05,key="enhancer_contrast")
+                saturation_video=st.slider("Saturation",.0,1.8,1.0,.05,key="enhancer_saturation")
+                stabilize_video=st.checkbox("Reduce camera shake (deshake)",value=False,key="enhancer_stabilize")
+            st.caption("Upscaling changes output dimensions but cannot recreate detail that was never present. 60 FPS conversion may increase processing time.")
+        if st.button("Enhance video",type="primary",key="enhancer_render"):
+            try:
+                with tempfile.TemporaryDirectory() as td:
+                    work=Path(td); source=work/Path(enhance_upload.name).name; source.write_bytes(enhance_upload.getvalue())
+                    source_duration=dur(source)
+                    if source_duration>900: raise RuntimeError("For the free cloud editor, use videos up to 15 minutes.")
+                    probe=subprocess.run(["ffprobe","-v","error","-select_streams","v:0","-show_entries","stream=width,height","-of","csv=s=x:p=0",str(source)],capture_output=True,text=True)
+                    dims=probe.stdout.strip().split("x") if probe.returncode==0 else []
+                    if len(dims)!=2: raise RuntimeError("Could not read the video's dimensions.")
+                    src_w,src_h=map(int,dims)
+                    filters=[]
+                    if resolution!="Keep original":
+                        target_h={"720p":720,"1080p":1080,"1440p":1440}[resolution]
+                        target_w=max(2,int(round(src_w*target_h/src_h/2)*2))
+                        filters.append(f"scale={target_w}:{target_h}:flags=lanczos")
+                    if enhance_preset=="Natural":
+                        filters += ["hqdn3d=1.2:1.2:3:3"] if denoise_video else []
+                        filters.append(f"eq=brightness={brightness_video}:contrast={contrast_video}:saturation={saturation_video}")
+                    elif enhance_preset=="Clean & Sharp":
+                        filters += ["hqdn3d=1.5:1.5:4:4",f"eq=brightness={brightness_video}:contrast={max(contrast_video,1.04)}:saturation={saturation_video}","unsharp=5:5:0.8:3:3:0"]
+                    elif enhance_preset=="Cinematic":
+                        filters += ["eq=contrast=1.12:saturation=0.9:gamma=0.98","colorbalance=rs=0.04:bs=-0.04"]
+                    elif enhance_preset=="Low-light gentle":
+                        filters += ["hqdn3d=2:1.5:4:3",f"eq=brightness={max(brightness_video,0.06)}:contrast={min(contrast_video,1.08)}:gamma=1.08:saturation={saturation_video}"]
+                    elif enhance_preset=="Vibrant":
+                        filters += [f"eq=brightness={brightness_video}:contrast={max(contrast_video,1.08)}:saturation={max(saturation_video,1.2)}"]
+                    else:
+                        if denoise_video: filters.append("hqdn3d=1.5:1.5:4:4")
+                        filters.append(f"eq=brightness={brightness_video}:contrast={contrast_video}:saturation={saturation_video}")
+                    if enhance_preset=="Custom" and sharpen_video>0:
+                        filters.append(f"unsharp=5:5:{sharpen_video:.2f}:5:5:0")
+                    elif enhance_preset not in ("Clean & Sharp",) and sharpen_video>0:
+                        filters.append(f"unsharp=5:5:{sharpen_video:.2f}:5:5:0")
+                    if denoise_video and enhance_preset in ("Natural","Custom") and "hqdn3d=1.2:1.2:3:3" not in filters:
+                        filters.append("hqdn3d=1.5:1.5:4:4")
+                    if stabilize_video: filters.append("deshake")
+                    if fps_choice!="Keep original": filters.append(f"fps={int(fps_choice.split()[0])}")
+                    output=work/"clipify_enhanced.mp4"
+                    args=["-i",str(source)]
+                    if filters: args += ["-vf",",".join(filters)]
+                    args += ["-map","0:v:0","-map","0:a?","-c:v","libx264","-preset","veryfast","-crf","21","-c:a","aac","-b:a","160k","-movflags","+faststart",str(output)]
+                    with st.spinner("Enhancing video. Longer or higher-resolution videos take more time..."):
+                        ff(args)
+                    enhanced_bytes=output.read_bytes()
+                    st.success(f"Enhancement complete · {source_duration:.1f} seconds · {resolution} · {fps_choice}")
+                    st.video(enhanced_bytes)
+                    st.download_button("Download enhanced video",enhanced_bytes,file_name="clipify_enhanced.mp4",mime="video/mp4",key="enhancer_download")
+            except Exception as exc:
+                st.error(f"Video enhancement failed: {exc}")
+    else:
+        st.info("Upload a video to choose enhancement settings and render an improved copy. Your original file is not modified.")
+
 with tab3:
     platform=st.selectbox("Platform",["TikTok","Instagram Reels","YouTube Shorts"])
     transcript=st.text_area("Paste transcript or describe video",value=st.session_state.get("transcript",""),height=160)
@@ -778,6 +850,7 @@ with tab4:
 | Subtitle burn-in | Included, static style |
 | AI Smart Cut | New tab detects long silent gaps, lets users review cut points, and exports a tighter video |
 | Advanced colour grading | Quick Editor colour presets, temperature, tint, hue, gamma, sharpening, denoise, vignette and video fades |
+| Video Enhancer | Separate enhancement tab with presets, denoise, sharpening, colour correction, deshake, output resizing and FPS conversion |
 | Script-to-voiceover studio | Add Transcript tab: typed scripts or microphone-recorded Urdu translated into English, 1–4 neural voice speakers, optional original-audio mix/mute and customizable subtitle colour/size/background |\n| AI titles, descriptions, hashtags and tags | Included |
 | Trending discovery | Google Trends RSS-derived ideas, not platform rankings |
 | Trim, speed, colour, timed text and persistent channel branding | Quick Editor with per-layer font, colour, size and text-style controls |
