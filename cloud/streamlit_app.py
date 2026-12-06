@@ -789,7 +789,7 @@ with tab_trailer:
                     with st.spinner("🎧 Transcribing your video and finding the strongest moments..."):
                         segs=transcribe(client,src,work,trailer_language)
                     if not segs: raise RuntimeError("No speech was detected. Try a video with clear spoken audio.")
-                    piece_len=max(5,round(trailer_length/3))
+                    piece_len=max(8,round(trailer_length/3))
                     chosen,analysis,mode=rank(segs,total,client,target_count=3,target_length=piece_len)
                     if len(chosen)<2: raise RuntimeError("Not enough distinct spoken highlights were found. Try a longer video with more speech.")
                     chosen=chosen[:3]
@@ -822,12 +822,22 @@ with tab_trailer:
                         concat.write_text("".join("file '"+p.as_posix().replace("'","'\\''")+"'\n" for p in parts),encoding="utf-8")
                         silent=work/"montage.mp4"
                         ff(["-f","concat","-safe","0","-i",str(concat),"-c:v","libx264","-preset","veryfast","-crf","23","-c:a","aac","-movflags","+faststart",str(silent)])
+                        # Burn the AI hook and closing call-to-action into the finished teaser.
+                        montage_duration=dur(silent)
+                        cards=work/"trailer_cards.srt"
+                        hook_text=str(copy.get("hook","The moments you need to hear")).replace("\\n"," ").strip()
+                        closing_text=str(copy.get("closing_line",trailer_cta or "Follow for more")).replace("\\n"," ").strip()
+                        cards.write_text("\\n".join(["1",f"{srtstamp(0)} --> {srtstamp(min(2.8,montage_duration))}",hook_text,"","2",f"{srtstamp(max(0,montage_duration-2.8))} --> {srtstamp(montage_duration)}",closing_text,""]),encoding="utf-8")
+                        carded=work/"montage_with_hook.mp4"
+                        card_sub=cards.as_posix().replace(":","\\\\:").replace("'","\\\\'")
+                        ff(["-i",str(silent),"-vf",f"subtitles='{card_sub}':force_style='FontName=DejaVu Sans,FontSize=24,Bold=1,Outline=3,Alignment=5,MarginV=0'","-c:v","libx264","-preset","veryfast","-crf","23","-c:a","copy",str(carded)])
                         final=work/"clipify_ai_trailer.mp4"
                         if trailer_music:
                             music=work/Path(trailer_music.name).name; music.write_bytes(trailer_music.getvalue())
-                            ff(["-i",str(silent),"-stream_loop","-1","-i",str(music),"-filter_complex","[1:a]volume=0.22,afade=t=out:st=24:d=5[m];[0:a][m]amix=inputs=2:duration=first:dropout_transition=2[a]","-map","0:v","-map","[a]","-c:v","copy","-c:a","aac","-shortest",str(final)])
+                            fade_start=max(0,montage_duration-4)
+                            ff(["-i",str(carded),"-stream_loop","-1","-i",str(music),"-filter_complex",f"[1:a]volume=0.22,afade=t=out:st={fade_start:.2f}:d=4[m];[0:a][m]amix=inputs=2:duration=first:dropout_transition=2[a]","-map","0:v","-map","[a]","-c:v","copy","-c:a","aac","-shortest",str(final)])
                         else:
-                            shutil.copyfile(silent,final)
+                            shutil.copyfile(carded,final)
                         trailer_bytes=final.read_bytes()
                     st.success("Your trailer montage is ready!")
                     st.video(trailer_bytes)
