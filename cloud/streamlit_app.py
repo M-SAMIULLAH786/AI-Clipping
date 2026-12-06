@@ -786,18 +786,29 @@ with tab_transcript:
         add_anime_avatar=st.checkbox("🎭 Enable speaking avatar",value=False,key="voiceover_add_anime_avatar")
         avatar_segments=[]
         if add_anime_avatar:
-            st.caption("The avatar stays small in one corner. Choose an illustrated person or anime character, then set when and where it appears.")
-            avatar_style=st.radio("Avatar style",["Anime","Person"],horizontal=True,key="voiceover_avatar_style")
-            avatar_gender=st.radio("Avatar character",["Male","Female"],horizontal=True,key="voiceover_anime_gender")
-            avatar_size=st.select_slider("Avatar size",options=["Small","Medium","Large"],value="Small",key="voiceover_avatar_size")
-            avatar_width={"Small":120,"Medium":170,"Large":220}[avatar_size]
-            avatar_count=st.number_input("Number of avatar timeline segments",min_value=1,max_value=5,value=1,step=1,key="voiceover_avatar_segment_count")
+            st.caption("Choose one of the four portrait avatars. It appears as a small overlay in the selected video corner.")
+            avatar_style=st.radio("Avatar Style",["Anime","Person"],horizontal=True,key="voiceover_avatar_style")
+            avatar_gender=st.radio("Gender",["Male","Female"],horizontal=True,key="voiceover_anime_gender")
+            avatar_sheet=load_avatar_sheet()
+            avatar_choices=[("anime_male","Anime male",(0,0,96,96)),("anime_female","Anime female",(96,0,192,96)),("person_male","Person male",(0,96,96,192)),("person_female","Person female",(96,96,192,192))]
+            st.markdown("**Choose Avatar**")
+            avatar_cols=st.columns(4)
+            current_avatar=f"{avatar_style.lower()}_{avatar_gender.lower()}"
+            for ci,(aid,label,crop) in enumerate(avatar_choices):
+                with avatar_cols[ci]:
+                    st.image(avatar_sheet.crop(crop),width="stretch")
+                    st.caption(label)
+                    if current_avatar==aid: st.caption("✓ Selected")
+            avatar_size_pct=st.slider("Size",10,30,20,1,key="voiceover_avatar_size_pct",help="Percentage of video width.")
+            st.markdown("**Position (on screen)**")
+            avatar_position=st.radio("Avatar corner",["Top left","Top right","Bottom left","Bottom right"],index=3,horizontal=True,key="voiceover_avatar_position",label_visibility="collapsed")
+            avatar_count=st.number_input("Number of timeline segments",min_value=1,max_value=5,value=1,step=1,key="voiceover_avatar_segment_count")
             for ai in range(int(avatar_count)):
                 with st.expander(f"Avatar segment {ai+1}",expanded=(ai==0)):
                     ac1,ac2=st.columns(2)
                     avatar_start=ac1.number_input("Show from (seconds)",min_value=0.0,value=0.0 if ai==0 else float(ai*5),step=0.5,key=f"voiceover_avatar_start_{ai}")
                     avatar_end=ac2.number_input("Hide at (seconds)",min_value=0.5,value=float((ai+1)*10),step=0.5,key=f"voiceover_avatar_end_{ai}")
-                    avatar_corner=st.selectbox("Screen corner",["Bottom right","Bottom left","Top right","Top left"],key=f"voiceover_avatar_corner_{ai}")
+                    avatar_corner=st.selectbox("Screen corner",["Top left","Top right","Bottom left","Bottom right"],index=["Top left","Top right","Bottom left","Bottom right"].index(avatar_position),key=f"voiceover_avatar_corner_{ai}")
                     avatar_segments.append({"start":float(avatar_start),"end":float(avatar_end),"corner":avatar_corner})
         if st.button("Generate voiceover and sync to video",type="primary",disabled=not voice_script.strip(),key="voiceover_generate"):
             try:
