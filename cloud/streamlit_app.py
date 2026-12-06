@@ -232,9 +232,9 @@ with tab2:
                         return "0x"+value.lstrip("#").upper()
                     def draw_style(shape):
                         if shape=="Outlined": return ":borderw=3:bordercolor=black"
-                        if shape=="Solid box": return ":box=1:boxcolor=black@1.0:boxborderw=14"
-                        if shape=="Soft translucent box": return ":box=1:boxcolor=black@0.55:boxborderw=14"
-                        return ""
+                        if shape=="Solid box": return ":borderw=0:box=1:boxcolor=black@1.0:boxborderw=14"
+                        if shape=="Soft translucent box": return ":borderw=0:box=1:boxcolor=black@0.55:boxborderw=14"
+                        return ":borderw=0"
                     if brand.strip():
                         brand_file=add_textfile(brand.strip(),"channel_brand.txt")
                         x={"Top left":"40","Top center":"(w-text_w)/2","Top right":"w-text_w-40","Bottom left":"40","Bottom center":"(w-text_w)/2","Bottom right":"w-text_w-40"}[brand_pos]
