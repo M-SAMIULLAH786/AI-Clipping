@@ -189,6 +189,48 @@ def parse_ai_json(raw):
             except json.JSONDecodeError: pass
     return value if isinstance(value,dict) else {}
 
+def extract_vision_frames(video,total,work,count=9):
+    """Extract evenly spaced, resized JPEG frames for visual analysis."""
+    import base64
+    frames=[]
+    for i in range(count):
+        stamp=min(max(0.1,total-0.1),(i+0.5)*total/count)
+        path=work/f"vision_{i:02d}.jpg"
+        p=subprocess.run(["ffmpeg","-hide_banner","-loglevel","error","-ss",f"{stamp:.2f}","-i",str(video),"-frames:v","1","-vf","scale=768:-2","-q:v","5",str(path)],capture_output=True)
+        if p.returncode==0 and path.exists() and path.stat().st_size:
+            frames.append({"time":round(stamp,2),"path":path,"data_url":"data:image/jpeg;base64,"+base64.b64encode(path.read_bytes()).decode("ascii")})
+    return frames
+
+def groq_vision_json(client,frames,prompt):
+    """Send at most three sampled frames per vision request (Groq vision model limit)."""
+    content=[{"type":"text","text":prompt}]
+    for frame in frames[:3]:
+        content.append({"type":"text","text":f"Frame timestamp: {frame['time']} seconds"})
+        content.append({"type":"image_url","image_url":{"url":frame["data_url"]}})
+    response=client.chat.completions.create(model="qwen/qwen3.8-27b",
+        messages=[{"role":"user","content":content}],temperature=0.2,max_tokens=1400)
+    return parse_ai_json(response.choices[0].message.content or "")
+
+def analyse_visual_story(client,frames):
+    observations=[]
+    for i in range(0,len(frames),3):
+        batch=frames[i:i+3]
+        prompt=("Act as a cinematographer and documentary editor. Describe only visible evidence in these sampled video frames. "
+            "For each timestamp identify subject/action, setting, shot type/framing, composition, lighting, colour palette, "
+            "visual emotion/energy, on-screen text and whether it looks like a strong opening, context, build or payoff. "
+            "Do not guess events between frames or identify private people. Return JSON with observations array; each item must include timestamp, "
+            "visual_description, shot_type, composition, lighting, palette, energy, text_visible, editorial_value.")
+        result=groq_vision_json(client,batch,prompt)
+        observations.extend(result.get("observations",[]) if isinstance(result.get("observations",[]),list) else [])
+    return observations
+
+def build_creator_dna(client,frames):
+    prompt=("You are a visual brand and editing-style analyst. Infer a reusable creator style guide only from the supplied reference-video frames. "
+        "Describe palette, contrast, lighting, framing, camera distance, composition, visual mood, recurring overlays/caption treatment if visible, "
+        "backgrounds, subject placement and a coherent editing identity. Do not claim to infer music, exact cut speed or unseen transitions from still frames. "
+        "Return JSON with profile_name, visual_identity, palette, lighting, framing, composition, caption_style, mood, do_more, avoid, confidence.")
+    return groq_vision_json(client,frames,prompt)
+
 def human_editor_review(client,segs,total,trailer_length,wanted):
     """Review every transcript section, then let a lead-editor pass build a coherent story."""
     timeline=[{"start":round(float(s["start"]),2),"end":round(float(s["end"]),2),"text":str(s["text"])} for s in segs]
@@ -269,7 +311,7 @@ try: api=st.secrets["GROQ_API_KEY"]
 except Exception:
     st.error("Add GROQ_API_KEY in Streamlit Settings → Secrets."); st.code('GROQ_API_KEY = "gsk_your_key_here"'); st.stop()
 client=Groq(api_key=api)
-tab1,tab2,tab_smartcut,tab_transcript,tab_enhancer,tab_background,tab_trailer,tab3,tab5,tab4=st.tabs(["Create Clips","Quick Editor","AI Smart Cut","Add Transcript","Video Enhancer","AI Background Studio","AI Trailer Studio","Hashtag Studio","Timeline Editor","Feature Map"])
+tab1,tab2,tab_smartcut,tab_transcript,tab_enhancer,tab_background,tab_trailer,tab_director,tab3,tab5,tab4=st.tabs(["Create Clips","Quick Editor","AI Smart Cut","Add Transcript","Video Enhancer","AI Background Studio","AI Trailer Studio","AI Director + Creator DNA","Hashtag Studio","Timeline Editor","Feature Map"])
 with tab1:
     ratio=st.selectbox("Output ratio",["9:16","1:1","4:5","16:9"])
     burn=st.checkbox("Burn subtitles",True)
@@ -1060,6 +1102,119 @@ with tab_trailer:
                 st.error("Trailer creation failed: "+str(exc))
     else:
         st.info("Upload a video with clear speech to let Clipify find the strongest moments and assemble a teaser.")
+
+with tab_director:
+    st.subheader("🎬 AI Director + Creator DNA")
+    st.caption("Visual frame understanding + transcript context + reusable creator visual style. Uses sampled frames, not continuous full-frame video watching.")
+    director_video=st.file_uploader("Upload a video for AI Director",type=["mp4","mov","mkv","webm","avi","m4v"],key="director_video")
+    dna_col1,dna_col2=st.columns(2)
+    with dna_col1:
+        reference_video=st.file_uploader("Creator DNA reference video (your own style)",type=["mp4","mov","mkv","webm","avi","m4v"],key="creator_dna_reference")
+        if st.button("🧬 Analyse my Creator DNA",disabled=reference_video is None,key="analyse_creator_dna"):
+            try:
+                with tempfile.TemporaryDirectory() as td:
+                    work=Path(td); ref=work/Path(reference_video.name).name; ref.write_bytes(reference_video.getvalue())
+                    length=dur(ref)
+                    if length>300: raise RuntimeError("Keep the reference video under 5 minutes for free cloud processing.")
+                    frames=extract_vision_frames(ref,length,work,9)
+                    if not frames: raise RuntimeError("Could not extract usable reference frames.")
+                    with st.spinner("🧬 Studying your visual identity, colours, framing and caption treatment..."):
+                        profile=build_creator_dna(client,frames)
+                    profile["reference_file"]=reference_video.name
+                    st.session_state["creator_dna_profile"]=profile
+                    st.success("Creator DNA profile created for this session.")
+            except Exception as e: st.error(f"Creator DNA analysis failed: {e}")
+    with dna_col2:
+        st.markdown("**Your saved style profile**")
+        profile=st.session_state.get("creator_dna_profile")
+        if profile:
+            st.write(profile.get("visual_identity","Visual identity analysed"))
+            st.write("**Palette:**",profile.get("palette","Not specified"))
+            st.write("**Lighting:**",profile.get("lighting","Not specified"))
+            st.write("**Framing:**",profile.get("framing","Not specified"))
+            st.write("**Mood:**",profile.get("mood","Not specified"))
+            st.download_button("⬇️ Download Creator DNA profile",data=json.dumps(profile,ensure_ascii=False,indent=2),file_name="clipify_creator_dna.json",mime="application/json",key="download_creator_dna")
+        else:
+            st.info("Upload a reference video and analyse it to create a reusable style profile. The profile stays in this browser session until you download it.")
+    st.divider()
+    director_style=st.selectbox("Director's goal",["Cinematic story trailer","High-retention social reel","Educational explainer","Emotional mini-story","Product / brand showcase"],key="director_goal")
+    director_length=st.select_slider("Final edit target (seconds)",options=[15,20,30,40,45],value=30,key="director_length")
+    director_ratio=st.selectbox("Director output format",["9:16","16:9","1:1"],key="director_ratio")
+    use_dna=st.checkbox("Apply my Creator DNA profile",value=bool(st.session_state.get("creator_dna_profile")),disabled=not bool(st.session_state.get("creator_dna_profile")),key="director_use_dna")
+    if st.button("✨ Direct my video",type="primary",disabled=director_video is None,key="run_ai_director"):
+        try:
+            with tempfile.TemporaryDirectory() as td:
+                work=Path(td); src=work/Path(director_video.name).name; src.write_bytes(director_video.getvalue())
+                total=dur(src)
+                if total<15: raise RuntimeError("Use a source video at least 15 seconds long.")
+                if total>600: raise RuntimeError("Keep the source video under 10 minutes for free cloud processing.")
+                with st.spinner("🎞️ Sampling scenes and transcribing the story..."):
+                    frames=extract_vision_frames(src,total,work,9)
+                    segs=transcribe(client,src,work,lang)
+                if not frames: raise RuntimeError("Could not extract video frames.")
+                if not segs: raise RuntimeError("No speech was detected. AI Director currently needs spoken content to build a narrative edit.")
+                with st.spinner("👁️ Vision director is reading the frames and connecting visuals to the spoken story..."):
+                    observations=analyse_visual_story(client,frames)
+                dna=st.session_state.get("creator_dna_profile") if use_dna else None
+                director_prompt=("You are an award-winning human film editor and short-form director. Create an honest, coherent edit plan using BOTH the timestamped transcript and visual frame observations. "
+                    "Choose complete, meaningful spoken moments that have supporting visual interest. Never invent a visual action between sampled frames. "
+                    "Use exact timestamps from transcript evidence, prefer complete thoughts and avoid repeated points. "
+                    "Make an edit with a compelling opening, clear context, rising interest and payoff. Respect the chosen format and goal. "
+                    "If a Creator DNA profile is supplied, use it as visual styling guidance, not as evidence about source events. "
+                    f"Goal: {director_style}. Target duration: {director_length} seconds. Output ratio: {director_ratio}. "
+                    "Return JSON: creative_direction (short paragraph), story_summary, visual_style, moments. Each moment: start,end,title,reason,visual_note,importance,role. "
+                    "Choose 2-5 distinct non-overlapping clips; keep total duration near target without padding weak moments. "
+                    "Transcript:\n"+json.dumps([{"start":x["start"],"end":x["end"],"text":x["text"]} for x in segs],ensure_ascii=False)[:18000]+
+                    "\nVisual observations:\n"+json.dumps(observations,ensure_ascii=False)[:12000]+
+                    "\nCreator DNA:\n"+json.dumps(dna,ensure_ascii=False)[:5000])
+                with st.spinner("🎬 Final director pass: connecting story, visuals and your style..."):
+                    response=client.chat.completions.create(model="openai/gpt-oss-20b",messages=[{"role":"user","content":director_prompt}],temperature=0.2,max_tokens=1800)
+                    plan=parse_ai_json(response.choices[0].message.content or "")
+                picks=[]
+                for item in plan.get("moments",[]) if isinstance(plan.get("moments",[]),list) else []:
+                    try:
+                        a=max(0.0,float(item.get("start",0))); b=min(total,float(item.get("end",0)))
+                        relevant=[x for x in segs if x["end"]>a and x["start"]<b]
+                        if b-a<4 or not relevant: continue
+                        a=float(relevant[0]["start"]); b=float(relevant[-1]["end"])
+                        if b-a<4: continue
+                        picks.append({"start":a,"end":b,"title":str(item.get("title","Director's pick"))[:80],
+                            "reason":str(item.get("reason",""))[:300],"visual_note":str(item.get("visual_note",""))[:250],
+                            "importance":int(item.get("importance",50)),"role":str(item.get("role","story beat"))})
+                    except (TypeError,ValueError): continue
+                picks=sorted(picks,key=lambda x:x["importance"],reverse=True)
+                final_picks=[]
+                for item in picks:
+                    if all(item["end"]<=x["start"] or item["start"]>=x["end"] for x in final_picks): final_picks.append(item)
+                    if len(final_picks)>=5: break
+                final_picks=sorted(final_picks,key=lambda x:x["start"])
+                if len(final_picks)<2: raise RuntimeError("The director could not find two distinct, visually supported spoken moments. Try a video with clearer speech and varied scenes.")
+                st.markdown("### 🎥 Director's creative vision")
+                st.write(plan.get("creative_direction",""))
+                st.write("**Story:**",plan.get("story_summary",""))
+                st.write("**Visual direction:**",plan.get("visual_style",""))
+                st.caption(f"Reviewed {len(frames)} sampled frames and {len(observations)} visual observations. This is sampled-frame analysis, not continuous object tracking.")
+                st.markdown("### Director's cut list")
+                for i,item in enumerate(final_picks,1):
+                    st.write(f"{i}. {item['start']:.1f}s–{item['end']:.1f}s · {item['title']} · {item['role']}")
+                    st.caption(item["reason"])
+                    if item["visual_note"]: st.caption("Visual: "+item["visual_note"])
+                with st.spinner("✂️ Rendering the director's cut..."):
+                    parts=[]
+                    for i,item in enumerate(final_picks,1):
+                        part=work/f"director_{i}.mp4"
+                        render(src,item,segs,part,work,director_ratio,True); parts.append(part)
+                    concat=work/"director_parts.txt"
+                    concat.write_text("".join("file '"+p.as_posix().replace("'","'\\''")+"'\n" for p in parts),encoding="utf-8")
+                    output=work/"clipify_directors_cut.mp4"
+                    ff(["-f","concat","-safe","0","-i",str(concat),"-c:v","libx264","-preset","veryfast","-crf","23","-c:a","aac","-movflags","+faststart",str(output)])
+                    result=output.read_bytes()
+                st.success("Your AI Director cut is ready!")
+                st.video(result)
+                st.download_button("⬇️ Download Director's Cut",data=result,file_name="clipify_directors_cut.mp4",mime="video/mp4",key="download_directors_cut")
+        except Exception as e:
+            st.error(f"AI Director failed: {e}")
+            st.caption("If Groq reports a model access or rate-limit error, check that qwen/qwen3.8-27b is available for your API key and retry later.")
 
 with tab3:
     platform=st.selectbox("Platform",["TikTok","Instagram Reels","YouTube Shorts"])
