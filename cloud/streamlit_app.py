@@ -1232,8 +1232,7 @@ with tab_director:
                         bar.progress((i-1)/(len(approved)+1),text=f"Rendering moment {i}/{len(approved)}...")
                         part=work/f"director_{i}.mp4"; render(src,item,ac["segments"],part,work,director_ratio,True); parts.append(part)
                     bar.progress(len(approved)/(len(approved)+1),text="Joining clips and encoding final video...")
-                    concat=work/"director_parts.txt"; concat.write_text("".join("file '"+p.as_posix().replace("'","'\\''")+"'
-" for p in parts),encoding="utf-8")
+                    concat=work/"director_parts.txt"; concat.write_text("".join("file '"+p.as_posix().replace("'","'\\''")+"'\\n" for p in parts),encoding="utf-8")
                     output=work/"clipify_directors_cut.mp4"
                     ff(["-f","concat","-safe","0","-i",str(concat),"-c:v","libx264","-preset","veryfast","-crf","23","-c:a","aac","-movflags","+faststart",str(output)])
                     result=output.read_bytes()
