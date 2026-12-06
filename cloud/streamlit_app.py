@@ -850,6 +850,8 @@ with tab_trailer:
                     wanted=3 if trailer_length<=30 else 4
                     human_prompt=("Act as an experienced human video editor watching a full interview or podcast. "
                         "Read the entire timestamped transcript and understand its subject, context, narrative flow and key ideas before choosing clips. "
+                        "First classify the source as spoken_interview, song_or_music, or other. Repeated sung lyrics, choruses, rhyming verses and music vocals are song_or_music, not interview dialogue. "
+                        "For song_or_music, return an empty moments array; the app will select musical sections from audio energy instead. "
                         "Think like a human editor: what would make a viewer stop scrolling, learn something, feel something, or want to keep watching? "
                         "Find the strongest self-contained moments: a surprising insight, meaningful answer, useful explanation, strong opinion, story payoff, turning point, emotional statement, or memorable conclusion. "
                         "Do not select by evenly spaced timestamps, fixed 10-second windows, keyword density alone, or chronological convenience. "
