@@ -204,6 +204,17 @@ with tab2:
             ratio=st.selectbox("Aspect ratio",["9:16","1:1","4:5","16:9"],key="edit_ratio")
             speed=st.select_slider("Speed",[.5,.75,1.0,1.25,1.5,2.0],value=1.0)
             brightness=st.slider("Brightness",-.3,.3,0.0,.05); contrast=st.slider("Contrast",.5,1.8,1.0,.05); saturation=st.slider("Saturation",0.0,2.0,1.0,.1)
+            with st.expander("🎨 Advanced colour grading & visual effects",expanded=False):
+                color_preset=st.selectbox("Colour preset",["Original","Cinematic","Warm","Cool","Vintage","Black & White","Vibrant"],key="quick_color_preset")
+                gamma=st.slider("Gamma / midtone brightness",0.5,1.8,1.0,0.05,key="quick_gamma")
+                warmth=st.slider("Colour temperature (cool ↔ warm)",-1.0,1.0,0.0,0.05,key="quick_warmth")
+                tint=st.slider("Tint (green ↔ magenta)",-1.0,1.0,0.0,0.05,key="quick_tint")
+                hue=st.slider("Hue rotation (degrees)",-180,180,0,5,key="quick_hue")
+                sharpen=st.slider("Sharpening",0.0,2.0,0.0,0.1,key="quick_sharpen")
+                vignette=st.checkbox("Add cinematic vignette (darken edges)",value=False,key="quick_vignette")
+                denoise=st.checkbox("Reduce video noise / grain",value=False,key="quick_denoise")
+                video_fade_in=st.slider("Video fade-in (seconds)",0.0,3.0,0.0,0.25,key="quick_video_fade_in")
+                video_fade_out=st.slider("Video fade-out (seconds)",0.0,3.0,0.0,0.25,key="quick_video_fade_out")
             st.markdown("### Automatic subtitles")
             auto_subtitles=st.checkbox("Generate and add subtitles automatically?",value=False,key="quick_manual_auto_subtitles")
             subtitle_language="Auto detect"
@@ -292,7 +303,27 @@ with tab2:
             if st.button("Render edit",disabled=end<=start or not rights_ok or not audio_ready):
                 try:
                     w,h={"9:16":(1080,1920),"1:1":(1080,1080),"4:5":(1080,1350),"16:9":(1920,1080)}[ratio]
-                    vf=[f"setpts=PTS/{speed}",f"scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h}",f"eq=brightness={brightness}:contrast={contrast}:saturation={saturation}"]
+                    vf=[f"setpts=PTS/{speed}",f"scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h}"]
+                    preset_filters={
+                        "Original":[],
+                        "Cinematic":["eq=contrast=1.12:saturation=0.88:gamma=0.98"],
+                        "Warm":["colorbalance=rs=0.08:gs=0.02:bs=-0.08"],
+                        "Cool":["colorbalance=rs=-0.06:gs=0.01:bs=0.09"],
+                        "Vintage":["eq=contrast=0.92:saturation=0.72:gamma=1.06","colorbalance=rs=0.06:gs=0.02:bs=-0.03"],
+                        "Black & White":["hue=s=0"],
+                        "Vibrant":["eq=contrast=1.08:saturation=1.3"]
+                    }
+                    vf.extend(preset_filters[color_preset])
+                    vf.append(f"eq=brightness={brightness}:contrast={contrast}:saturation={saturation}:gamma={gamma}")
+                    if warmth or tint:
+                        vf.append(f"colorbalance=rs={warmth*0.18+tint*0.08:.3f}:gs={-tint*0.12:.3f}:bs={-warmth*0.18+tint*0.08:.3f}")
+                    if hue: vf.append(f"hue=h={hue}")
+                    if sharpen>0: vf.append(f"unsharp=5:5:{sharpen:.2f}:5:5:0")
+                    if denoise: vf.append("hqdn3d=1.5:1.5:3:3")
+                    if vignette: vf.append("vignette=PI/5")
+                    output_seconds=(end-start)/speed
+                    if video_fade_in>0: vf.append(f"fade=t=in:st=0:d={min(video_fade_in,output_seconds):.3f}")
+                    if video_fade_out>0: vf.append(f"fade=t=out:st={max(0,output_seconds-video_fade_out):.3f}:d={min(video_fade_out,output_seconds):.3f}")
                     if auto_subtitles:
                         with st.spinner("Generating subtitles for the selected video section..."):
                             subtitle_segments=transcribe(client,video,work,subtitle_language)
@@ -711,6 +742,7 @@ with tab4:
 | Vertical, square and landscape exports | Included |
 | Subtitle burn-in | Included, static style |
 | AI Smart Cut | New tab detects long silent gaps, lets users review cut points, and exports a tighter video |
+| Advanced colour grading | Quick Editor colour presets, temperature, tint, hue, gamma, sharpening, denoise, vignette and video fades |
 | Script-to-voiceover studio | New Add Transcript tab: 1–4 speaker assignments, male/female neural voices, sequential narration, optional original-audio mix/mute and optional script subtitles |\n| AI titles, descriptions, hashtags and tags | Included |
 | Trending discovery | Google Trends RSS-derived ideas, not platform rankings |
 | Trim, speed, colour, timed text and persistent channel branding | Quick Editor with per-layer font, colour, size and text-style controls |
