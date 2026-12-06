@@ -9,6 +9,7 @@ if str(REPO_ROOT) not in sys.path:
 
 import requests
 import streamlit as st
+import edge_tts
 from groq import Groq
 from live.caption_styler import CaptionStyler, ffmpeg_ass_filter
 
@@ -133,7 +134,7 @@ try: api=st.secrets["GROQ_API_KEY"]
 except Exception:
     st.error("Add GROQ_API_KEY in Streamlit Settings → Secrets."); st.code('GROQ_API_KEY = "gsk_your_key_here"'); st.stop()
 client=Groq(api_key=api)
-tab1,tab2,tab3,tab5,tab4=st.tabs(["Create Clips","Quick Editor","Hashtag Studio","Timeline Editor","Feature Map"])
+tab1,tab2,tab_transcript,tab3,tab5,tab4=st.tabs(["Create Clips","Quick Editor","Add Transcript","Hashtag Studio","Timeline Editor","Feature Map"])
 with tab1:
     ratio=st.selectbox("Output ratio",["9:16","1:1","4:5","16:9"])
     burn=st.checkbox("Burn subtitles",True)
@@ -389,6 +390,109 @@ with tab2:
                     ff(args)
                     data=out.read_bytes(); st.video(data); st.download_button("Download edited clip",data,file_name="clipify_edited.mp4",mime="video/mp4")
                 except Exception as e: st.error(f"Edit failed: {e}")
+with tab_transcript:
+    st.subheader("🎙️ Add Transcript — AI Voiceover Studio")
+    st.caption("Turn your written script into a multi-speaker voiceover, then sync it to your video.")
+    voice_video=st.file_uploader("Upload video for voiceover",type=["mp4","mov","mkv","webm","avi","m4v"],key="voiceover_video")
+    if voice_video:
+        st.video(voice_video)
+        voice_duration=None
+        voice_script=st.text_area("Paste your script / dialogue",height=220,placeholder="1: Welcome back to the channel!\n2: Today we are exploring something amazing.\n1: Let's get started.",key="voiceover_script")
+        st.caption("Put each spoken line on a new line. Start each line with 1:, 2:, 3: or 4: to choose its speaker. Lines without a number use Speaker 1.")
+        speaker_count=st.selectbox("Number of speakers", [1,2,3,4],index=1,key="voiceover_speaker_count")
+        voice_catalog={
+            "English":[("Aria — Female (US)","en-US-AriaNeural"),("Jenny — Female (US)","en-US-JennyNeural"),("Guy — Male (US)","en-US-GuyNeural"),("Davis — Male (US)","en-US-DavisNeural")],
+            "Urdu":[("Uzma — Female (Pakistan)","ur-PK-UzmaNeural"),("Asad — Male (Pakistan)","ur-PK-AsadNeural")],
+            "Hindi":[("Swara — Female (India)","hi-IN-SwaraNeural"),("Madhur — Male (India)","hi-IN-MadhurNeural")],
+            "Arabic":[("Zariyah — Female","ar-SA-ZariyahNeural"),("Hamed — Male","ar-SA-HamedNeural")],
+            "Spanish":[("Elvira — Female (Spain)","es-ES-ElviraNeural"),("Alvaro — Male (Spain)","es-ES-AlvaroNeural")]
+        }
+        voice_language=st.selectbox("Voice language",list(voice_catalog),key="voiceover_language")
+        voice_map={}
+        for si in range(1,int(speaker_count)+1):
+            options=voice_catalog[voice_language]
+            default_index=(si-1)%len(options)
+            selected_voice=st.selectbox(f"Speaker {si} voice",options, index=default_index,format_func=lambda x:x[0],key=f"voiceover_voice_{si}")
+            voice_map[si]=selected_voice[1]
+        rate=st.select_slider("Speaking speed",options=["-15%","-10%","+0%","+5%","+10%","+15%"],value="+0%",key="voiceover_rate")
+        pitch=st.select_slider("Voice pitch",options=["-10Hz","-5Hz","+0Hz","+5Hz","+10Hz"],value="+0Hz",key="voiceover_pitch")
+        trim_mode=st.radio("Voiceover timing",["Fit video length (trim if narration is longer)","Keep full narration (extend video with a freeze frame)"],key="voiceover_fit_mode")
+        mute_source=st.checkbox("Mute original video audio",value=True,key="voiceover_mute_original")
+        if not mute_source:
+            source_volume=st.slider("Original audio volume (%)",0,100,20,key="voiceover_source_volume")/100
+        else:
+            source_volume=0.0
+        burn_script_subs=st.checkbox("Also show this script as subtitles",value=False,key="voiceover_burn_subtitles")
+        st.info("This uses the online Edge text-to-speech service through the edge-tts Python package. It needs an internet connection and may be rate-limited; it is not a guaranteed uptime or commercial voice API.")
+        if st.button("Generate voiceover and sync to video",type="primary",disabled=not voice_script.strip(),key="voiceover_generate"):
+            try:
+                lines=[]
+                for raw_line in voice_script.splitlines():
+                    raw_line=raw_line.strip()
+                    if not raw_line: continue
+                    match=re.match(r"^([1-4])\\s*[:：-]\\s*(.+)$",raw_line)
+                    if match:
+                        speaker=int(match.group(1)); spoken=match.group(2).strip()
+                    else:
+                        speaker=1; spoken=raw_line
+                    if speaker>int(speaker_count):
+                        raise ValueError(f"Script uses Speaker {speaker}, but you selected only {speaker_count} speaker(s).")
+                    if spoken: lines.append((speaker,spoken))
+                if not lines: raise ValueError("Enter at least one spoken line.")
+                if len(lines)>80: raise ValueError("For this free cloud editor, keep the script to 80 lines or fewer.")
+                with tempfile.TemporaryDirectory() as td:
+                    work=Path(td); video=work/Path(voice_video.name).name; video.write_bytes(voice_video.getvalue())
+                    voice_duration=dur(video)
+                    audio_parts=[]; subtitle_rows=[]; cursor=0.0
+                    progress=st.progress(0.0,text="Preparing voiceover...")
+                    for line_index,(speaker,spoken) in enumerate(lines,1):
+                        part=work/f"voice_{line_index:03d}.mp3"
+                        edge_tts.Communicate(spoken,voice_map[speaker],rate=rate,pitch=pitch).save_sync(str(part))
+                        if not part.exists() or part.stat().st_size==0: raise RuntimeError(f"Voice generation failed on line {line_index}.")
+                        part_duration=dur(part)
+                        audio_parts.append(part)
+                        subtitle_rows.extend([str(line_index),f"{srtstamp(cursor)} --> {srtstamp(cursor+part_duration)}",spoken,""])
+                        cursor+=part_duration
+                        progress.progress(line_index/len(lines),text=f"Generating line {line_index} of {len(lines)}...")
+                    progress.empty()
+                    if trim_mode.startswith("Fit video"):
+                        final_duration=voice_duration
+                        if cursor>final_duration:
+                            st.warning(f"The narration is {cursor:.1f}s but the video is {final_duration:.1f}s. The voiceover will be trimmed at the video end. Shorten the script if the ending gets cut off.")
+                    else:
+                        final_duration=max(voice_duration,cursor)
+                    concat_file=work/"voice_concat.txt"
+                    concat_file.write_text("\\n".join("file '"+p.as_posix()+"'" for p in audio_parts),encoding="utf-8")
+                    narration=work/"narration.mp3"
+                    ff(["-f","concat","-safe","0","-i",str(concat_file),"-c:a","libmp3lame","-q:a","3",str(narration)])
+                    final_video=work/"voiceover_video.mp4"
+                    video_args=["-i",str(video)]
+                    if final_duration>voice_duration:
+                        video_args=["-i",str(video),"-vf",f"tpad=stop_mode=clone:stop_duration={final_duration-voice_duration:.3f}"]
+                    else:
+                        video_args=["-i",str(video),"-t",f"{final_duration:.3f}"]
+                    video_args += ["-i",str(narration)]
+                    if source_volume>0:
+                        complex_filter=f"[0:a]volume={source_volume}[original];[1:a]atrim=duration={final_duration:.3f},apad,volume=1[narration];[original][narration]amix=inputs=2:duration=longest:dropout_transition=0[a]"
+                        audio_map=["-filter_complex",complex_filter,"-map","0:v:0","-map","[a]"]
+                    else:
+                        audio_map=["-map","0:v:0","-map","1:a:0"]
+                    ff(video_args+audio_map+["-t",f"{final_duration:.3f}","-c:v","libx264","-preset","veryfast","-crf","23","-c:a","aac","-b:a","160k","-movflags","+faststart",str(final_video)])
+                    if burn_script_subs:
+                        srt=work/"voiceover_script.srt"
+                        srt.write_text("\\n".join(subtitle_rows),encoding="utf-8")
+                        sub_path=srt.as_posix().replace(":","\\\\:")
+                        subtitled=work/"voiceover_subtitled.mp4"
+                        ff(["-i",str(final_video),"-vf",f"subtitles='{sub_path}':force_style='FontName=DejaVu Sans,FontSize=18,Bold=1,Outline=2,Alignment=2,MarginV=90'","-c:v","libx264","-preset","veryfast","-crf","23","-c:a","copy",str(subtitled)])
+                        final_video=subtitled
+                    final_bytes=final_video.read_bytes()
+                    st.success(f"Voiceover created. Script narration: {cursor:.1f}s · Final video: {final_duration:.1f}s · Speakers: {speaker_count}")
+                    st.audio(narration.read_bytes(),format="audio/mp3")
+                    st.video(final_bytes)
+                    st.download_button("Download video with voiceover",final_bytes,file_name="clipify_voiceover.mp4",mime="video/mp4",key="download_voiceover_video")
+                    st.download_button("Download narration audio",narration.read_bytes(),file_name="clipify_narration.mp3",mime="audio/mpeg",key="download_voiceover_audio")
+            except Exception as exc:
+                st.error(f"Voiceover generation failed: {exc}")
 with tab3:
     platform=st.selectbox("Platform",["TikTok","Instagram Reels","YouTube Shorts"])
     transcript=st.text_area("Paste transcript or describe video",value=st.session_state.get("transcript",""),height=160)
