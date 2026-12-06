@@ -260,7 +260,21 @@ with tab5:
             save_timeline(); new=list(items); new[idx+1],new[idx]=new[idx],new[idx+1]; st.session_state["timeline_items"]=new; st.rerun()
         st.caption("Split creates two editable timeline segments. Undo/redo restores timeline structure.")
         music=st.file_uploader("Optional background music (MP3/WAV/M4A)",type=["mp3","wav","m4a","aac"],key="timeline_music")
-        caption_text=st.text_area("Optional caption text (word timings are estimated evenly)",key="timeline_caption",height=90)
+        st.markdown("**Timed text overlays**")
+        st.caption("Add text that appears only during the time range you choose. Times are measured from the start of the final combined timeline.")
+        overlay_count=st.number_input("Number of timed text overlays",min_value=0,max_value=8,value=1,step=1,key="timeline_overlay_count")
+        timed_overlays=[]
+        for oi in range(int(overlay_count)):
+            with st.expander(f"Text overlay {oi+1}",expanded=(oi==0)):
+                oc1,oc2=st.columns(2)
+                oa=oc1.number_input("Show from (seconds)",min_value=0.0,value=float(oi*5),step=0.5,key=f"tl_text_start_{oi}")
+                ob=oc2.number_input("Hide at (seconds)",min_value=0.5,value=float(oi*5+5),step=0.5,key=f"tl_text_end_{oi}")
+                ot=st.text_input("Text to display",key=f"tl_text_value_{oi}",placeholder="Example: Wait for the ending!")
+                op=st.selectbox("Text position",["Bottom","Center","Top"],key=f"tl_text_pos_{oi}")
+                osize=st.slider("Font size",20,80,48,key=f"tl_text_size_{oi}")
+                if ot.strip():
+                    timed_overlays.append({"start":oa,"end":ob,"text":ot.strip(),"position":op,"size":osize})
+        caption_text=st.text_area("Optional animated captions (word timings are estimated evenly)",key="timeline_caption",height=90)
         preset=st.selectbox("Animated caption preset",["highlight","creator","gaming","clean","minimal"],index=0)
         if st.button("Render timeline video",type="primary"):
             try:
@@ -280,6 +294,19 @@ with tab5:
                         mp=work/("music"+Path(music.name).suffix); mp.write_bytes(music.getvalue())
                         ff(["-i",str(joined),"-stream_loop","-1","-i",str(mp),"-filter_complex","[1:a]volume=0.18[bg];[0:a][bg]amix=inputs=2:duration=first:dropout_transition=2[a]","-map","0:v","-map","[a]","-c:v","copy","-c:a","aac","-shortest",str(final)])
                     else: shutil.copy2(joined,final)
+                    if timed_overlays:
+                        total_out=dur(final)
+                        vf_parts=[]
+                        for oi,ov in enumerate(timed_overlays):
+                            if ov["end"]<=ov["start"]: raise RuntimeError(f"Text overlay {oi+1}: end time must be after start time.")
+                            if ov["start"]>=total_out: raise RuntimeError(f"Text overlay {oi+1}: start time is beyond the final video duration ({total_out:.1f}s).")
+                            txtfile=work/f"overlay_{oi}.txt"
+                            txtfile.write_text(ov["text"],encoding="utf-8")
+                            y={"Top":"h*0.12","Center":"(h-text_h)/2","Bottom":"h*0.82"}[ov["position"]]
+                            vf_parts.append(f"drawtext=textfile='{txtfile.as_posix()}':fontcolor=white:fontsize={ov['size']}:borderw=3:bordercolor=black:box=1:boxcolor=black@0.35:boxborderw=14:x=(w-text_w)/2:y={y}:enable='between(t,{ov['start']},{min(ov['end'],total_out)})'")
+                        overlaid=work/"timed_text.mp4"
+                        ff(["-i",str(final),"-vf",",".join(vf_parts),"-c:v","libx264","-preset","veryfast","-crf","23","-c:a","copy",str(overlaid)])
+                        final=overlaid
                     if caption_text.strip():
                         total_out=dur(final); tokens=caption_text.split(); step=total_out/max(1,len(tokens))
                         words=[{"word":w,"start":i*step,"end":(i+1)*step} for i,w in enumerate(tokens)]
@@ -303,7 +330,7 @@ with tab4:
 | AI titles, descriptions, hashtags and tags | Included |
 | Trending discovery | Google Trends RSS-derived ideas, not platform rankings |
 | Trim, speed, colour and text overlay | Lightweight single-clip editor |
-| Multi-clip timeline, split, undo/redo | Included as a lightweight sequential timeline |
+| Multi-clip timeline, split, undo/redo and timed text overlays | Included as a lightweight sequential timeline |
 | Face/body tracking and dual-speaker split | Original face tracker exists; cloud integration still needs testing |
 | Animated caption presets and karaoke captions | Included in Timeline Editor using the original ASS CaptionStyler |
 | Background music | User-uploaded music mix included; bundled song library not ported |
