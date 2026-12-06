@@ -284,7 +284,7 @@ with tab2:
                             subtitle_index+=1
                         if not subtitle_rows: raise RuntimeError("No speech was detected in the selected video section, so subtitles could not be generated.")
                         subtitle_file=work/"quick_editor_subtitles.srt"
-                        subtitle_file.write_text("\\n".join(subtitle_rows),encoding="utf-8")
+                        subtitle_file.write_text("\n".join(subtitle_rows),encoding="utf-8")
                         subtitle_path=subtitle_file.as_posix().replace(":","\\\\:").replace("'","\\\\'")
                         vf.append(f"subtitles='{subtitle_path}':force_style='FontName=DejaVu Sans,FontSize=18,Bold=1,Outline=2,Alignment=2,MarginV=90'")
                     def add_textfile(text_value,filename):
