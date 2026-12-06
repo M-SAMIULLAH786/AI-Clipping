@@ -14,7 +14,7 @@ from live.caption_styler import CaptionStyler, ffmpeg_ass_filter
 
 st.set_page_config(page_title="Clipify AI Cloud Studio",page_icon="🎬",layout="wide")
 st.title("🎬 Clipify AI — Cloud Studio")
-st.caption("Free browser edition with AI clipping, quick editing and trend-derived hashtag ideas.")
+st.caption("Free browser edition with AI clipping, explainable highlight scoring, content analysis, quick editing and trend-derived hashtag ideas.")
 
 with st.sidebar:
     st.header("Clip settings")
@@ -46,20 +46,61 @@ def transcribe(client,video,work):
             if t and b>a: out.append({"start":a,"end":b,"text":t})
         offset+=dur(part)
     return out
-def rank(segs,total):
+def rank(segs,total,client=None):
+    """AI-scored transcript candidates with a deterministic fallback."""
     hooks={"secret":2,"never":1.4,"mistake":1.8,"shocking":2,"amazing":1.2,"important":1,"best":1,"truth":1.5,"why":.8,"how":.7,"problem":1,"solution":1}
-    cand=[]
+    candidates=[]
     for start in range(0,max(1,int(total-clip_len+1)),max(6,clip_len//3)):
-        end=min(total,start+clip_len); chosen=[x for x in segs if x["end"]>start and x["start"]<end]
+        end=min(total,start+clip_len)
+        chosen=[x for x in segs if x["end"]>start and x["start"]<end]
         words=re.findall(r"\b[\w']+\b"," ".join(x["text"] for x in chosen).lower())
         if len(words)<10: continue
-        score=sum(v for k,v in hooks.items() if k in words)+min(len(words)/45,2)
-        cand.append({"start":start,"end":end,"score":score,"text":" ".join(x["text"] for x in chosen)})
+        heuristic=sum(v for k,v in hooks.items() if k in words)+min(len(words)/45,2)
+        candidates.append({"id":len(candidates),"start":round(start,2),"end":round(end,2),
+                           "heuristic":round(heuristic,2),"text":" ".join(x["text"] for x in chosen)[:1100]})
+    candidates=sorted(candidates,key=lambda z:z["heuristic"],reverse=True)[:12]
+    analysis={"summary":"","topics":[],"audience":"General audience","recommendations":[]}
+    if client and candidates:
+        compact=[{"id":x["id"],"time":f"{x['start']:.1f}-{x['end']:.1f}s","transcript":x["text"]} for x in candidates]
+        prompt=("You are a careful short-form video editor. Analyze only the supplied transcript; do not invent visual events. "
+                "Return valid JSON only with keys summary (2 sentences), topics (array of up to 5), audience, "
+                "recommendations (array of 3 practical editing tips), and candidates (array). For each candidate include "
+                "id, score (1-100), category, title, hook (opening line), reason (one sentence), and weakness "
+                "(one sentence). Score for a self-contained, engaging, understandable short, not clickbait. "
+                "Do not infer facial expressions, visuals, or sound effects from text. Candidates:\n"+json.dumps(compact,ensure_ascii=False))
+        try:
+            response=client.chat.completions.create(model="llama-3.3-70b-versatile",
+                messages=[{"role":"user","content":prompt}],temperature=0.2,max_tokens=1800)
+            raw=(response.choices[0].message.content or "").strip()
+            raw=raw.replace(chr(96)*3+"json","").replace(chr(96)*3,"").strip()
+            result=json.loads(raw)
+            for key in analysis: analysis[key]=result.get(key,analysis[key])
+            by_id={x["id"]:x for x in candidates}
+            scored=[]
+            for item in result.get("candidates",[]):
+                base=by_id.get(int(item.get("id",-1)))
+                if not base: continue
+                base.update({"ai_score":max(1,min(100,int(item.get("score",50)))),
+                    "category":str(item.get("category","General")),"title":str(item.get("title","Suggested highlight")),
+                    "hook":str(item.get("hook","")),"reason":str(item.get("reason","")),
+                    "weakness":str(item.get("weakness",""))})
+                scored.append(base)
+            selected=[]
+            for x in sorted(scored,key=lambda z:z["ai_score"],reverse=True):
+                if all(x["end"]<=y["start"] or x["start"]>=y["end"] for y in selected): selected.append(x)
+                if len(selected)>=count: break
+            if selected: return sorted(selected,key=lambda z:z["start"]),analysis,"Groq AI ranking"
+        except Exception as exc:
+            analysis["fallback_note"]="AI ranking unavailable; deterministic fallback used: "+str(exc)[:180]
     selected=[]
-    for x in sorted(cand,key=lambda z:z["score"],reverse=True):
+    for x in candidates:
+        x.update({"ai_score":min(100,int(x["heuristic"]*12)),"category":"Transcript signal",
+                  "title":"Transcript highlight","hook":"",
+                  "reason":"Selected using transcript keyword and density signals.",
+                  "weakness":"AI review was unavailable; manually check context before posting."})
         if all(x["end"]<=y["start"] or x["start"]>=y["end"] for y in selected): selected.append(x)
         if len(selected)>=count: break
-    return sorted(selected,key=lambda z:z["start"])
+    return sorted(selected,key=lambda z:z["start"]),analysis,"Heuristic fallback"
 def srtstamp(v):
     ms=int(v*1000); h,ms=divmod(ms,3600000); m,ms=divmod(ms,60000); s,ms=divmod(ms,1000)
     return f"{h:02}:{m:02}:{s:02},{ms:03}"
@@ -105,10 +146,24 @@ with tab1:
                 segs=transcribe(client,video,work)
                 if not segs: st.error("No speech detected."); st.stop()
                 st.session_state["transcript"]=" ".join(x["text"] for x in segs)
-                clips=rank(segs,total)
+                clips,analysis,ranking_mode=rank(segs,total,client)
+                st.session_state["last_analysis"]=analysis
+                st.session_state["last_clips"]=clips
+                st.caption(f"Ranking engine: {ranking_mode}. Scores are editorial estimates, not guaranteed virality.")
+                if analysis.get("summary"):
+                    with st.expander("AI content analysis",expanded=True):
+                        st.write(analysis["summary"])
+                        st.write("**Topics:**",", ".join(analysis.get("topics",[])))
+                        st.write("**Likely audience:**",analysis.get("audience","General audience"))
+                        for tip in analysis.get("recommendations",[]): st.write("•",tip)
                 for i,x in enumerate(clips,1):
                     out=work/f"clip_{i}.mp4"; render(video,x,segs,out,work,ratio,burn); data=out.read_bytes()
-                    st.subheader(f"Clip {i} · {x['start']}s–{x['end']}s"); st.video(data)
+                    st.subheader(f"Clip {i} · {x['start']}s–{x['end']}s · Score {x.get('ai_score',0)}/100")
+                    st.markdown(f"**{x.get('title','Suggested highlight')}** · {x.get('category','General')}")
+                    if x.get("hook"): st.write("**Suggested opening hook:**",x["hook"])
+                    if x.get("reason"): st.write("**Why selected:**",x["reason"])
+                    if x.get("weakness"): st.caption("Review note: "+x["weakness"])
+                    st.video(data)
                     st.download_button(f"Download clip {i}",data,file_name=f"clipify_{i}.mp4",mime="video/mp4",key=f"dl_{i}")
                 st.success(f"Created {len(clips)} clips.")
         except Exception as e: st.error(f"Processing failed: {e}")
@@ -242,7 +297,7 @@ with tab4:
     st.markdown("""
 | Original repo feature | Cloud edition |
 |---|---|
-| AI highlight detection and transcription | Included via Groq Whisper + lightweight ranking |
+| AI highlight detection and transcription | Groq Whisper + LLM transcript scoring, rationale and content analysis; heuristic fallback |
 | Vertical, square and landscape exports | Included |
 | Subtitle burn-in | Included, static style |
 | AI titles, descriptions, hashtags and tags | Included |
