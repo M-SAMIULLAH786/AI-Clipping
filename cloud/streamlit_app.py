@@ -976,9 +976,9 @@ with tab_trailer:
                     if music_mode:
                         copy={"hook":"Feel every beat","title":"Music Highlights","closing_line":"Watch the full video"}
                     else:
-                            prompt=("Create concise trailer copy based only on this transcript. Tone: "+style_instruction+
-                        ". Return valid JSON only with keys hook (maximum 9 words), closing_line (maximum 12 words, use this CTA idea: "+trailer_cta[:100]+
-                        "), title (maximum 6 words). Do not invent facts or promise results. Transcript:\n"+transcript)
+                        prompt=("Create concise trailer copy based only on this transcript. Tone: "+style_instruction+
+                            ". Return valid JSON only with keys hook (maximum 9 words), closing_line (maximum 12 words, use this CTA idea: "+trailer_cta[:100]+
+                            "), title (maximum 6 words). Do not invent facts or promise results. Transcript:\n"+transcript)
                         try:
                             resp=client.chat.completions.create(model="openai/gpt-oss-20b",messages=[{"role":"user","content":prompt}],temperature=0.6,max_tokens=250)
                             raw=(resp.choices[0].message.content or "").strip().replace(chr(96)*3+"json","").replace(chr(96)*3,"").strip()
@@ -997,7 +997,7 @@ with tab_trailer:
                         parts=[]
                         for i,x in enumerate(chosen,1):
                             part=work/f"moment_{i}.mp4"
-                            render(src,x,segs,part,work,trailer_ratio,True)
+                            render(src,x,([] if music_mode else segs),part,work,trailer_ratio,not music_mode)
                             parts.append(part)
                         concat=work/"parts.txt"
                         concat.write_text("".join("file '"+p.as_posix().replace("'","'\\''")+"'\n" for p in parts),encoding="utf-8")
