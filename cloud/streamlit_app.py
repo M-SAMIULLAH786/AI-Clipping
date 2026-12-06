@@ -430,7 +430,7 @@ with tab_transcript:
                 for raw_line in voice_script.splitlines():
                     raw_line=raw_line.strip()
                     if not raw_line: continue
-                    match=re.match(r"^([1-4])\\s*[:：-]\\s*(.+)$",raw_line)
+                    match=re.match(r"^([1-4])\s*[:：-]\s*(.+)$",raw_line)
                     if match:
                         speaker=int(match.group(1)); spoken=match.group(2).strip()
                     else:
@@ -466,18 +466,20 @@ with tab_transcript:
                     narration=work/"narration.mp3"
                     ff(["-f","concat","-safe","0","-i",str(concat_file),"-c:a","libmp3lame","-q:a","3",str(narration)])
                     final_video=work/"voiceover_video.mp4"
-                    video_args=["-i",str(video)]
+                    video_args=["-i",str(video),"-i",str(narration)]
+                    video_filters=[]
                     if final_duration>voice_duration:
-                        video_args=["-i",str(video),"-vf",f"tpad=stop_mode=clone:stop_duration={final_duration-voice_duration:.3f}"]
-                    else:
-                        video_args=["-i",str(video),"-t",f"{final_duration:.3f}"]
-                    video_args += ["-i",str(narration)]
-                    if source_volume>0:
-                        complex_filter=f"[0:a]volume={source_volume}[original];[1:a]atrim=duration={final_duration:.3f},apad,volume=1[narration];[original][narration]amix=inputs=2:duration=longest:dropout_transition=0[a]"
+                        video_filters.append(f"tpad=stop_mode=clone:stop_duration={final_duration-voice_duration:.3f}")
+                    video_args += ["-t",f"{final_duration:.3f}"]
+                    if video_filters: video_args += ["-vf",",".join(video_filters)]
+                    source_probe=subprocess.run(["ffprobe","-v","error","-select_streams","a:0","-show_entries","stream=index","-of","csv=p=0",str(video)],capture_output=True,text=True)
+                    has_source_audio=source_probe.returncode==0 and bool(source_probe.stdout.strip())
+                    if source_volume>0 and has_source_audio:
+                        complex_filter=f"[0:a:0]volume={source_volume}[original];[1:a:0]atrim=duration={final_duration:.3f},apad,volume=1[narration];[original][narration]amix=inputs=2:duration=longest:dropout_transition=0[a]"
                         audio_map=["-filter_complex",complex_filter,"-map","0:v:0","-map","[a]"]
                     else:
                         audio_map=["-map","0:v:0","-map","1:a:0"]
-                    ff(video_args+audio_map+["-t",f"{final_duration:.3f}","-c:v","libx264","-preset","veryfast","-crf","23","-c:a","aac","-b:a","160k","-movflags","+faststart",str(final_video)])
+                    ff(video_args+audio_map+["-c:v","libx264","-preset","veryfast","-crf","23","-c:a","aac","-b:a","160k","-movflags","+faststart",str(final_video)])
                     if burn_script_subs:
                         srt=work/"voiceover_script.srt"
                         srt.write_text("\\n".join(subtitle_rows),encoding="utf-8")
