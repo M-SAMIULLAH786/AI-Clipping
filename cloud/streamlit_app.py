@@ -520,12 +520,16 @@ with tab_transcript:
                         if not english_text: raise RuntimeError("Translation returned empty text.")
                         st.session_state["voiceover_live_urdu_text"]=urdu_text
                         st.session_state["voiceover_live_english_text"]=english_text
+                        # Set the keyed widget state before it is created on this rerun.
+                        st.session_state["voiceover_live_english_edit"]=english_text
                     st.success("Urdu speech transcribed and translated. Review the English script below.")
                 except Exception as exc: st.error(f"Speech translation failed: {exc}")
             if st.session_state.get("voiceover_live_urdu_text"):
                 with st.expander("View recognised Urdu transcript"):
                     st.write(st.session_state["voiceover_live_urdu_text"])
-            voice_script=st.text_area("English narration script (you can edit it)",value=st.session_state.get("voiceover_live_english_text",""),height=220,key="voiceover_live_english_edit",placeholder="Your translated English script will appear here.")
+            if "voiceover_live_english_edit" not in st.session_state:
+                st.session_state["voiceover_live_english_edit"]=st.session_state.get("voiceover_live_english_text","")
+            voice_script=st.text_area("English narration script (you can edit it)",height=220,key="voiceover_live_english_edit",placeholder="Your translated English script will appear here.")
             voice_language_default="English"
             st.caption("Live Urdu mode uses an English AI narrator. Review the translation before generating the video.")
         else:
