@@ -3,6 +3,7 @@ from pathlib import Path
 import requests
 import streamlit as st
 from groq import Groq
+from live.caption_styler import CaptionStyler, ffmpeg_ass_filter
 
 st.set_page_config(page_title="Clipify AI Cloud Studio",page_icon="🎬",layout="wide")
 st.title("🎬 Clipify AI — Cloud Studio")
@@ -82,7 +83,7 @@ try: api=st.secrets["GROQ_API_KEY"]
 except Exception:
     st.error("Add GROQ_API_KEY in Streamlit Settings → Secrets."); st.code('GROQ_API_KEY = "gsk_your_key_here"'); st.stop()
 client=Groq(api_key=api)
-tab1,tab2,tab3,tab4=st.tabs(["Create Clips","Quick Editor","Hashtag Studio","Feature Map"])
+tab1,tab2,tab3,tab5,tab4=st.tabs(["Create Clips","Quick Editor","Hashtag Studio","Timeline Editor","Feature Map"])
 with tab1:
     ratio=st.selectbox("Output ratio",["9:16","1:1","4:5","16:9"])
     burn=st.checkbox("Burn subtitles",True)
@@ -159,12 +160,12 @@ with tab4:
 | AI titles, descriptions, hashtags and tags | Included |
 | Trending discovery | Google Trends RSS-derived ideas, not platform rankings |
 | Trim, speed, colour and text overlay | Lightweight single-clip editor |
-| Multi-track timeline, split, undo/redo | Not implemented |
-| Face/body tracking and dual-speaker split | Not available in free cloud build |
-| Animated caption presets and karaoke captions | Not implemented |
-| Built-in music and Kokoro narration | Not included |
+| Multi-clip timeline, split, undo/redo | Included as a lightweight sequential timeline |
+| Face/body tracking and dual-speaker split | Original face tracker exists; cloud integration still needs testing |
+| Animated caption presets and karaoke captions | Included in Timeline Editor using the original ASS CaptionStyler |
+| Background music | User-uploaded music mix included; bundled song library not ported |\n| Kokoro narration | Not included in free cloud build |
 | OBS/RTMP live clipping | Not supported on Streamlit Community Cloud |
 | YouTube/Twitch/Kick imports, Clippy and upscaler | Not included |
 """)
-    st.info("Original Flask and desktop files are unchanged. Streamlit Community Cloud cannot host the original Windows/GPU pipeline as-is.")
+    st.info("Original Flask and desktop files are unchanged. The cloud editor now reuses the repository ASS caption engine and adds a lightweight sequential timeline. Heavy local/GPU pipelines remain excluded.")
     st.warning("Editing or adding hashtags does not grant copyright permission. Use content and music you own or are licensed to use. Repository license: CC BY-NC 4.0.")
