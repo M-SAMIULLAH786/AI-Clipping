@@ -183,8 +183,18 @@ with tab2:
             st.markdown("### Text that stays for the whole video")
             brand=st.text_input("Channel name / permanent title",placeholder="e.g. My Gaming Channel")
             brand_pos=st.selectbox("Brand position",["Top left","Top center","Top right","Bottom left","Bottom center","Bottom right"])
-            brand_size=st.slider("Brand font size",18,64,30,key="brand_size")
-            brand_box=st.checkbox("Show a background box behind channel name",True)
+            brand_size=st.slider("Brand font size",18,96,30,key="brand_size")
+            font_choices={
+                "DejaVu Sans":"/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+                "DejaVu Sans Bold":"/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+                "DejaVu Serif":"/usr/share/fonts/truetype/dejavu/DejaVuSerif.ttf",
+                "DejaVu Serif Bold":"/usr/share/fonts/truetype/dejavu/DejaVuSerif-Bold.ttf",
+                "DejaVu Sans Mono":"/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf"
+            }
+            brand_font=st.selectbox("Brand font",list(font_choices),key="brand_font")
+            brand_color=st.color_picker("Brand text colour","#FFFFFF",key="brand_color")
+            brand_shape=st.selectbox("Brand text style",["Plain","Outlined","Solid box","Soft translucent box"],key="brand_shape")
+            brand_box=brand_shape in ["Solid box","Soft translucent box"]
 
             st.markdown("### Timed text — add one line for each time range")
             st.caption("Example: 0–10 seconds = INTRO, 10–20 seconds = BIG MOMENT. Times are relative to the trimmed clip.")
@@ -197,8 +207,11 @@ with tab2:
                     b=right.number_input("Hide at (sec)",min_value=0.1,value=float(oi*5+5),step=0.5,key=f"quick_ov_b_{oi}")
                     msg=st.text_input("What should appear?",placeholder="Type this message",key=f"quick_ov_msg_{oi}")
                     pos=st.selectbox("Where?",["Top","Center","Bottom"],key=f"quick_ov_pos_{oi}")
-                    size=st.slider("Text size",20,80,44,key=f"quick_ov_size_{oi}")
-                    if msg.strip(): quick_overlays.append({"start":a,"end":b,"text":msg.strip(),"position":pos,"size":size})
+                    size=st.slider("Text size",16,100,44,key=f"quick_ov_size_{oi}")
+                    text_font=st.selectbox("Font",list(font_choices),key=f"quick_ov_font_{oi}")
+                    text_color=st.color_picker("Text colour","#FFFFFF",key=f"quick_ov_color_{oi}")
+                    text_shape=st.selectbox("Text style",["Plain","Outlined","Solid box","Soft translucent box"],key=f"quick_ov_shape_{oi}")
+                    if msg.strip(): quick_overlays.append({"start":a,"end":b,"text":msg.strip(),"position":pos,"size":size,"font":text_font,"color":text_color,"shape":text_shape})
 
             st.markdown("### Copyright & audio safety")
             st.info("There is no reliable free universal copyright-fingerprint checker for uploaded videos. This editor cannot guarantee that a video or song will avoid a copyright claim or takedown.")
@@ -215,18 +228,28 @@ with tab2:
                     vf=[f"setpts=PTS/{speed}",f"scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h}",f"eq=brightness={brightness}:contrast={contrast}:saturation={saturation}"]
                     def add_textfile(text_value,filename):
                         p=work/filename; p.write_text(text_value,encoding="utf-8"); return p.as_posix()
+                    def ff_color(value):
+                        return "0x"+value.lstrip("#").upper()
+                    def draw_style(shape):
+                        if shape=="Outlined": return ":borderw=3:bordercolor=black"
+                        if shape=="Solid box": return ":box=1:boxcolor=black@1.0:boxborderw=14"
+                        if shape=="Soft translucent box": return ":box=1:boxcolor=black@0.55:boxborderw=14"
+                        return ""
                     if brand.strip():
                         brand_file=add_textfile(brand.strip(),"channel_brand.txt")
                         x={"Top left":"40","Top center":"(w-text_w)/2","Top right":"w-text_w-40","Bottom left":"40","Bottom center":"(w-text_w)/2","Bottom right":"w-text_w-40"}[brand_pos]
                         y="40" if brand_pos.startswith("Top") else "h-text_h-55"
-                        box=":box=1:boxcolor=black@0.55:boxborderw=12" if brand_box else ""
-                        vf.append(f"drawtext=textfile='{brand_file}':fontcolor=white:fontsize={brand_size}:borderw=2:bordercolor=black:x={x}:y={y}{box}")
+                        brand_style=draw_style(brand_shape)
+                        brand_fontfile=font_choices[brand_font]
+                        vf.append(f"drawtext=textfile='{brand_file}':fontfile='{brand_fontfile}':fontcolor={ff_color(brand_color)}:fontsize={brand_size}:borderw=2:bordercolor=black:x={x}:y={y}{brand_style}")
                     for oi,ov in enumerate(quick_overlays):
                         if ov["end"]<=ov["start"]: raise ValueError(f"Message {oi+1}: hide time must be after show time.")
                         if ov["start"]>=end-start: raise ValueError(f"Message {oi+1}: start time is beyond the trimmed clip length ({end-start:.1f}s).")
                         textfile=add_textfile(ov["text"],f"quick_overlay_{oi}.txt")
                         y={"Top":"h*0.12","Center":"(h-text_h)/2","Bottom":"h*0.82"}[ov["position"]]
-                        vf.append(f"drawtext=textfile='{textfile}':fontcolor=white:fontsize={ov['size']}:borderw=3:bordercolor=black:box=1:boxcolor=black@0.45:boxborderw=12:x=(w-text_w)/2:y={y}:enable='between(t,{ov['start']},{min(ov['end'],end-start)})'")
+                        text_style=draw_style(ov["shape"])
+                        text_fontfile=font_choices[ov["font"]]
+                        vf.append(f"drawtext=textfile='{textfile}':fontfile='{text_fontfile}':fontcolor={ff_color(ov['color'])}:fontsize={ov['size']}:borderw=2:bordercolor=black{text_style}:x=(w-text_w)/2:y={y}:enable='between(t,{ov['start']},{min(ov['end'],end-start)})'")
                     out=work/"edited.mp4"
                     args=["-ss",str(start),"-i",str(video),"-t",str(end-start)]
                     if audio_mode=="Replace original audio with my licensed music":
@@ -380,7 +403,7 @@ with tab4:
 | Subtitle burn-in | Included, static style |
 | AI titles, descriptions, hashtags and tags | Included |
 | Trending discovery | Google Trends RSS-derived ideas, not platform rankings |
-| Trim, speed, colour, timed text and persistent channel branding | Quick Editor with timed message rows, watermark/title placement and optional background box |
+| Trim, speed, colour, timed text and persistent channel branding | Quick Editor with per-layer font, colour, size and text-style controls |
 | Multi-clip timeline, split, undo/redo and timed text overlays | Included as a lightweight sequential timeline |
 | Face/body tracking and dual-speaker split | Original face tracker exists; cloud integration still needs testing |
 | Animated caption presets and karaoke captions | Included in Timeline Editor using the original ASS CaptionStyler |
@@ -390,4 +413,4 @@ with tab4:
 | YouTube/Twitch/Kick imports, Clippy and upscaler | Not included |
 """)
     st.info("Original Flask and desktop files are unchanged. The cloud editor now reuses the repository ASS caption engine and adds a lightweight sequential timeline. Heavy local/GPU pipelines remain excluded.")
-    st.warning("Editing or adding hashtags does not grant copyright permission. Use content and music you own or are licensed to use. Repository license: CC BY-NC 4.0.")
+    st.warning("Brightness, contrast, saturation, cropping and text styling are creative edits, not copyright protection or a way to bypass detection. Editing or adding hashtags does not grant copyright permission. Use content and music you own or are licensed to use. Repository license: CC BY-NC 4.0.")
