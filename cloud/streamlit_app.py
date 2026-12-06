@@ -774,7 +774,7 @@ with tab4:
 | Subtitle burn-in | Included, static style |
 | AI Smart Cut | New tab detects long silent gaps, lets users review cut points, and exports a tighter video |
 | Advanced colour grading | Quick Editor colour presets, temperature, tint, hue, gamma, sharpening, denoise, vignette and video fades |
-| Script-to-voiceover studio | New Add Transcript tab: 1–4 speaker assignments, male/female neural voices, sequential narration, optional original-audio mix/mute and optional script subtitles |\n| AI titles, descriptions, hashtags and tags | Included |
+| Script-to-voiceover studio | Add Transcript tab: typed scripts or microphone-recorded Urdu translated into English, 1–4 neural voice speakers, optional original-audio mix/mute and customizable subtitle colour/size/background |\n| AI titles, descriptions, hashtags and tags | Included |
 | Trending discovery | Google Trends RSS-derived ideas, not platform rankings |
 | Trim, speed, colour, timed text and persistent channel branding | Quick Editor with per-layer font, colour, size and text-style controls |
 | Multi-clip timeline, split, undo/redo and timed text overlays | Included as a lightweight sequential timeline |
