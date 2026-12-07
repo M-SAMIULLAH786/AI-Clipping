@@ -551,6 +551,7 @@ with tab2:
             dual_video=None
             dual_layout="Top / Bottom"
             mute_second_audio=True
+            second_audio_volume=0.7
             second_subtitles=False
             second_subtitle_language="Auto detect"
             second_overlay_items=[]
@@ -558,6 +559,8 @@ with tab2:
                 dual_video=st.file_uploader("Upload second video (e.g. Subway Surfers gameplay)",type=["mp4","mov","mkv","webm","avi","m4v"],key="quick_dual_video")
                 dual_layout=st.selectbox("Split layout",["Top / Bottom","Side by Side"],help="Top / Bottom is ideal for vertical gameplay shorts.")
                 mute_second_audio=st.checkbox("Mute second video's audio",value=True,key="quick_dual_mute_audio")
+                if not mute_second_audio:
+                    second_audio_volume=st.slider("Second video audio volume (%)",0,200,70,5,key="quick_dual_audio_volume")/100
                 second_subtitles=st.checkbox("Generate subtitles for second video",value=False,key="quick_dual_subtitles")
                 if second_subtitles:
                     second_subtitle_language=st.selectbox("Second video subtitle language",["Auto detect","English","Urdu","Hindi","Arabic","Spanish","French"],key="quick_dual_subtitle_language")
@@ -802,8 +805,8 @@ with tab2:
                     args+=["-filter_complex"]
                     if dual_active:
                         region_w,region_h=(w,h//2) if dual_layout=="Top / Bottom" else (w//2,h)
-                        main_filters=[vf[0],f"scale={region_w}:{region_h}:force_original_aspect_ratio=increase,crop={region_w}:{region_h}"]
-                        second_filters=[f"setpts=PTS-STARTPTS","scale="+str(region_w)+":"+str(region_h)+":force_original_aspect_ratio=increase,crop="+str(region_w)+":"+str(region_h)]
+                        main_filters=[vf[0],f"scale={region_w}:{region_h}:force_original_aspect_ratio=increase,crop={region_w}:{region_h}","fps=30","setsar=1"]
+                        second_filters=[f"setpts=PTS-STARTPTS","scale="+str(region_w)+":"+str(region_h)+":force_original_aspect_ratio=increase,crop="+str(region_w)+":"+str(region_h),"fps=30","setsar=1"]
                         if second_subtitles:
                             with st.spinner("Generating subtitles for the second video..."):
                                 second_segments=transcribe(client,second_path,work,second_subtitle_language)
@@ -841,7 +844,7 @@ with tab2:
                     if dual_active and not mute_second_audio:
                         second_audio_probe=subprocess.run(["ffprobe","-v","error","-select_streams","a:0","-show_entries","stream=index","-of","csv=p=0",str(second_path)],capture_output=True,text=True)
                         if second_audio_probe.returncode==0 and second_audio_probe.stdout.strip():
-                            filters.append(f"[1:a:0]volume=0.7,atrim=duration={output_seconds:.4f},asetpts=PTS-STARTPTS[secondaudio]")
+                            filters.append(f"[1:a:0]volume={second_audio_volume},atrim=duration={output_seconds:.4f},asetpts=PTS-STARTPTS[secondaudio]")
                             audio_maps.append("[secondaudio]")
                     if add_audio:
                         music_filter=f"[{music_input_index}:a:0]volume={music_volume},bass=g={music_bass}:f=100,treble=g={music_treble}:f=5000,equalizer=f=2500:t=q:w=1:g={music_mid},atrim=duration={output_seconds:.4f},asetpts=PTS-STARTPTS"
