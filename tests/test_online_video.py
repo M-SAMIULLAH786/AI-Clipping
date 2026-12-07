@@ -140,7 +140,9 @@ def test_streaming_download_writes_video(tmp_path):
 
 
 def test_download_uses_mocked_requests_for_direct_video(tmp_path, monkeypatch):
+    import subprocess
     monkeypatch.setattr(ov.socket, "getaddrinfo", _resolver_for)
+    monkeypatch.setattr(subprocess, "run", lambda *args, **kwargs: type("Probe", (), {"returncode": 0, "stdout": "12.0", "stderr": ""})())
     payload = b"v" * (ov.MIN_MEDIA_BYTES + 5)
     response = FakeResponse(
         headers={"Content-Type": "video/mp4", "Content-Length": str(len(payload))},
