@@ -558,7 +558,7 @@ with tab2:
             if dual_enable:
                 dual_video=st.file_uploader("Upload second video (e.g. Subway Surfers gameplay)",type=["mp4","mov","mkv","webm","avi","m4v"],key="quick_dual_video")
                 dual_layout=st.selectbox("Split layout",["Top / Bottom","Side by Side"],help="Top / Bottom is ideal for vertical gameplay shorts.")
-                second_fit=st.selectbox("Second video framing",["Fit full video (no cropping)","Fill split area (crop edges)"],index=0,help="Fit full video automatically adjusts its size to show the complete frame, including faces and bodies. Fill enlarges and crops to cover the panel.")
+                second_fit=st.selectbox("Second video framing",["Match first video (same panel size)","Fit full video (no cropping)"],index=0,help="Match first video makes both split-screen panels exactly the same size and fills each panel consistently. Fit full video preserves the entire second frame with padding.")
                 mute_second_audio=st.checkbox("Mute second video's audio",value=True,key="quick_dual_mute_audio")
                 if not mute_second_audio:
                     second_audio_volume=st.slider("Second video audio volume (%)",0,200,70,5,key="quick_dual_audio_volume")/100
