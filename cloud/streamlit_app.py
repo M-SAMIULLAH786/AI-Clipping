@@ -708,9 +708,37 @@ with tab2:
                     text_shape=st.selectbox("Text style",["Plain","Outlined","Solid box","Soft translucent box"],key=f"quick_ov_shape_{oi}")
                     if msg.strip(): quick_overlays.append({"start":a,"end":b,"text":msg.strip(),"position":pos,"size":size,"font":text_font,"color":text_color,"shape":text_shape})
 
-            st.markdown("### Copyright & audio safety")
-            st.info("There is no reliable free universal copyright-fingerprint checker for uploaded videos. This editor cannot guarantee that a video or song will avoid a copyright claim or takedown.")
-            rights_ok=st.checkbox("I own this footage/audio or have permission/a licence to use it.")
+            st.markdown("### 🛡️ Copyright Safety Assistant")
+            st.info("This check helps you spot music that may need a licence. It is not YouTube Content ID and cannot confirm ownership, grant permission or guarantee that a claim will not happen. Never change pitch, speed or filters to try to disguise copyrighted material.")
+            with st.expander("Run an audio music check before export",expanded=True):
+                st.caption("Clipify samples the source video and, if enabled, the second video to identify recognisable songs. A match is a warning to verify your licence, not proof of infringement.")
+                if st.button("🔎 Check music in my videos",key="quick_copyright_audio_scan"):
+                    scan_results=[]
+                    with st.spinner("Checking audio samples..."):
+                        try:
+                            scan_results.append(("Main video",identify_music(video,work)))
+                        except Exception as scan_error:
+                            scan_results.append(("Main video",{"error":str(scan_error)}))
+                        if dual_enable and dual_video is not None:
+                            second_scan_path=work/("copyright_second"+Path(dual_video.name).suffix.lower())
+                            second_scan_path.write_bytes(dual_video.getvalue())
+                            try:
+                                scan_results.append(("Second video",identify_music(second_scan_path,work)))
+                            except Exception as scan_error:
+                                scan_results.append(("Second video",{"error":str(scan_error)}))
+                    st.session_state["quick_copyright_scan_results"]=scan_results
+                for scan_name,scan_result in st.session_state.get("quick_copyright_scan_results",[]):
+                    if scan_result.get("error"):
+                        st.warning(f"{scan_name}: Could not check audio — {scan_result['error']}")
+                    elif scan_result.get("matched"):
+                        st.warning(f"{scan_name}: Recognised music: {scan_result.get('title','Unknown title')} — {scan_result.get('artist','Unknown artist')}. Verify that your licence covers this use, or mute/remove this track and use music you are licensed to use.")
+                        if scan_result.get("url"):
+                            st.markdown("[Open track details]("+scan_result["url"]+")")
+                    else:
+                        st.success(f"{scan_name}: No recognisable song found in the sample. This does not mean the audio is copyright-free.")
+            footage_rights_ok=st.checkbox("I own this footage or have permission/licence to use it.",key="quick_footage_rights")
+            audio_rights_ok=st.checkbox("Every audio track in my final export is mine or licensed for this use.",key="quick_audio_rights")
+            rights_ok=footage_rights_ok and audio_rights_ok
             def sync_mute_audio():
                 if st.session_state.get("quick_mute_original"):
                     st.session_state["quick_add_audio"]=True
