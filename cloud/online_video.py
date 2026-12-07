@@ -276,7 +276,13 @@ def download_online_video(url: str, work: Path, *, session=None, ytdlp_module=No
             direct = normalize_share_url(normalized)
             return _download_direct(direct, Path(work), session), {"title": "Dropbox video", "source_type": "dropbox"}
         if normalized_kind in ("youtube", "social", "twitch_kick", "other_platform", "onedrive"):
-            pass
+            # First give direct media responses a chance; HTML pages fall through.
+            try:
+                direct = _download_direct(url, Path(work), session)
+                logger.info("online_video host=%s type=%s attempt=1 outcome=success failure_class=none", host, kind)
+                return direct, {"title": Path(urlparse(url).path).name or "Online video", "source_type": kind}
+            except UnsupportedUrl:
+                pass
         else:
             raise UnsupportedUrl("This URL type is not supported.")
     except OnlineVideoError as exc:
@@ -300,9 +306,13 @@ def download_online_video(url: str, work: Path, *, session=None, ytdlp_module=No
             "format": selector, "outtmpl": str(attempt_dir / "source.%(ext)s"),
             "noplaylist": True, "quiet": True, "no_warnings": True,
             "merge_output_format": "mp4", "restrictfilenames": True,
-            "socket_timeout": 15, "retries": 1, "fragment_retries": 1,
+            "socket_timeout": 10, "retries": 0, "fragment_retries": 0,
             "max_filesize": MAX_BYTES, "continuedl": False, "overwrites": True,
         }
+        def enforce_deadline(_status):
+            if time.monotonic() >= deadline:
+                raise ytdlp_module.utils.DownloadError("Online video download exceeded the 90-second cloud time limit.")
+        options["progress_hooks"] = [enforce_deadline]
         try:
             with ytdlp_module.YoutubeDL(options) as ydl:
                 info = ydl.extract_info(target_url, download=True)
