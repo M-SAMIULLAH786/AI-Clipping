@@ -32,6 +32,44 @@ def dur(p):
     r=subprocess.run(["ffprobe","-v","error","-show_entries","format=duration","-of","default=noprint_wrappers=1:nokey=1",str(p)],capture_output=True,text=True)
     if r.returncode: raise RuntimeError("Invalid video.")
     return float(r.stdout.strip())
+def download_online_video(url,work):
+    """Fetch one public video URL without login cookies."""
+    import ipaddress, socket
+    from urllib.parse import urlparse
+    parsed=urlparse((url or "").strip())
+    if parsed.scheme not in ("http","https") or not parsed.hostname:
+        raise ValueError("Enter a valid public http:// or https:// video URL.")
+    host=parsed.hostname.lower()
+    if host=="localhost" or host.endswith((".local",".internal")):
+        raise ValueError("Local and private network URLs are not supported.")
+    try:
+        addresses={item[4][0] for item in socket.getaddrinfo(host,None)}
+        if not addresses or any(not ipaddress.ip_address(addr).is_global for addr in addresses):
+            raise ValueError("Private or local network URLs are not supported.")
+    except socket.gaierror:
+        raise ValueError("The video URL host could not be reached.")
+    try:
+        import yt_dlp
+    except ImportError:
+        raise RuntimeError("Online URL support is not installed yet. Retry after the app rebuilds.")
+    options={"format":"best[ext=mp4]/best","outtmpl":str(work/"online_source.%(ext)s"),
+        "noplaylist":True,"quiet":True,"no_warnings":True,"merge_output_format":"mp4",
+        "restrictfilenames":True,"socket_timeout":25,"retries":2,"fragment_retries":2,
+        "max_filesize":1024*1024*1024,
+        "match_filter":yt_dlp.utils.match_filter_func("duration <= 1800")}
+    try:
+        with yt_dlp.YoutubeDL(options) as ydl:
+            info=ydl.extract_info(url,download=True)
+        if info.get("_type")=="playlist": raise RuntimeError("Playlists are not supported. Paste one video link.")
+        if info.get("duration") and info["duration"]>1800: raise RuntimeError("Online videos must be 30 minutes or shorter.")
+    except Exception as exc:
+        raise RuntimeError("Could not fetch this video. It may be private, restricted, unsupported, or blocked by the platform. "+str(exc)[-500:])
+    candidates=[p for p in work.glob("online_source.*") if p.is_file() and p.suffix.lower() in (".mp4",".mkv",".webm",".mov",".m4v")]
+    if not candidates: raise RuntimeError("The platform did not provide a supported video file.")
+    video=max(candidates,key=lambda p:p.stat().st_size)
+    if video.stat().st_size>1024*1024*1024: raise RuntimeError("Video exceeds the 1 GB download limit.")
+    return video,info
+
 def detect_silence(video,threshold_db=-35,min_silence=0.7):
     """Return silence intervals from FFmpeg silencedetect."""
     exe=shutil.which("ffmpeg")
@@ -378,12 +416,27 @@ tab1,tab2,tab_smartcut,tab_transcript,tab_enhancer,tab_background,tab_trailer,ta
 with tab1:
     ratio=st.selectbox("Output ratio",["9:16","1:1","4:5","16:9"])
     burn=st.checkbox("Burn subtitles",True)
-    upload=st.file_uploader("Upload video",type=["mp4","mov","mkv","webm","avi","m4v"])
-    if upload: st.video(upload)
-    if st.button("Find highlights and create clips",type="primary",disabled=upload is None):
+    st.markdown("### Choose your video source")
+    source_mode=st.radio("Video source",["Upload video","Online video URL"],horizontal=True,key="create_clips_source_mode")
+    upload=None; video_url=""
+    if source_mode=="Upload video":
+        upload=st.file_uploader("Upload video",type=["mp4","mov","mkv","webm","avi","m4v"],key="create_clips_upload")
+        if upload: st.video(upload)
+    else:
+        video_url=st.text_input("Paste public video URL",placeholder="https://www.youtube.com/watch?v=...",key="create_clips_video_url")
+        st.caption("Public single-video links only. Private, login-only, age-restricted or DRM-protected videos may not be accessible. No account cookies are used.")
+    source_ready=(upload is not None) if source_mode=="Upload video" else bool(video_url.strip())
+    if st.button("Find highlights and create clips",type="primary",disabled=not source_ready):
         try:
             with tempfile.TemporaryDirectory() as td:
-                work=Path(td); video=work/Path(upload.name).name; video.write_bytes(upload.getvalue())
+                work=Path(td)
+                if source_mode=="Upload video":
+                    video=work/Path(upload.name).name
+                    video.write_bytes(upload.getvalue())
+                else:
+                    with st.spinner("Fetching your online video..."):
+                        video,online_info=download_online_video(video_url,work)
+                    st.success("Video fetched: "+str(online_info.get("title") or video.name))
                 total=dur(video)
                 if total>1800: st.error("Free cloud limit: 30-minute videos."); st.stop()
                 segs=transcribe(client,video,work)
