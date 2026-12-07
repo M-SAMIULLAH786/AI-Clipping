@@ -739,11 +739,23 @@ with tab2:
             footage_rights_ok=st.checkbox("I own this footage or have permission/licence to use it.",key="quick_footage_rights")
             audio_rights_ok=st.checkbox("Every audio track in my final export is mine or licensed for this use.",key="quick_audio_rights")
             rights_ok=footage_rights_ok and audio_rights_ok
+            st.markdown("### 🎚️ AI Copyright-Safe Remix")
+            remix_mode=st.selectbox(
+                "Audio cleanup mode",
+                ["Keep original audio","Replace all source audio with licensed music","Mix licensed music under original audio"],
+                index=0,key="quick_copyright_remix_mode",
+                help="Replace mode removes the original audio tracks and uses only the music you provide. This is the most reliable way to remove a recognised song, but it also removes original speech/game sound. Mixing retains source audio and cannot remove copyrighted music from it."
+            )
+            if remix_mode=="Replace all source audio with licensed music":
+                st.warning("The original audio will be completely removed, including speech, gameplay sounds and music. Upload audio you own or have a licence to use.")
+            elif remix_mode=="Mix licensed music under original audio":
+                st.info("This adds your licensed music but keeps the original audio. If the original contains copyrighted music, it may still trigger a claim.")
+            force_replace_audio=(remix_mode=="Replace all source audio with licensed music")
             def sync_mute_audio():
                 if st.session_state.get("quick_mute_original"):
                     st.session_state["quick_add_audio"]=True
-            mute_original=st.checkbox("Mute original video audio",value=False,key="quick_mute_original",on_change=sync_mute_audio)
-            add_audio=st.checkbox("Add background audio / music",value=mute_original,key="quick_add_audio")
+            mute_original=force_replace_audio or st.checkbox("Mute original video audio",value=False,key="quick_mute_original",on_change=sync_mute_audio)
+            add_audio=force_replace_audio or st.checkbox("Add background audio / music",value=mute_original,key="quick_add_audio")
             audio_source=None
             audio_url=""
             replacement_music=None
@@ -757,7 +769,9 @@ with tab2:
             fade_in=0.0
             fade_out=0.0
             if add_audio:
-                st.caption("Choose a track from your PC or a direct downloadable audio link. The export automatically fits the video length.")
+                st.caption("Choose a track you created, own, or are licensed to use. The export automatically fits the video length.")
+                if force_replace_audio:
+                    st.success("Safe-remix mode: original main-video audio and second-video audio will both be excluded from the export.")
                 audio_source=st.radio("New audio source",["Upload from my PC","Direct online audio-file URL"],horizontal=True,key="quick_audio_source")
                 if audio_source=="Upload from my PC":
                     replacement_music=st.file_uploader("Choose background audio",type=["mp3","wav","m4a","aac","ogg"],key="quick_editor_music")
@@ -944,12 +958,12 @@ with tab2:
                     audio_maps=[]
                     audio_probe=subprocess.run(["ffprobe","-v","error","-select_streams","a:0","-show_entries","stream=index","-of","csv=p=0",str(video)],capture_output=True,text=True)
                     source_has_audio=audio_probe.returncode==0 and bool(audio_probe.stdout.strip())
-                    if not mute_original and source_has_audio and original_volume>0:
+                    if not mute_original and not force_replace_audio and source_has_audio and original_volume>0:
                         original_filter=f"[0:a:0]atempo={speed},volume={original_volume},bass=g={original_bass}:f=100,treble=g={original_treble}:f=5000,atrim=duration={output_seconds:.4f},asetpts=PTS-STARTPTS"
                         if compressor: original_filter+=",acompressor=threshold=0.125:ratio=3:attack=20:release=250"
                         filters.append(original_filter+"[orig]")
                         audio_maps.append("[orig]")
-                    if dual_active and not mute_second_audio:
+                    if dual_active and not mute_second_audio and not force_replace_audio:
                         second_audio_probe=subprocess.run(["ffprobe","-v","error","-select_streams","a:0","-show_entries","stream=index","-of","csv=p=0",str(second_path)],capture_output=True,text=True)
                         if second_audio_probe.returncode==0 and second_audio_probe.stdout.strip():
                             filters.append(f"[1:a:0]volume={second_audio_volume},atrim=duration={output_seconds:.4f},asetpts=PTS-STARTPTS[secondaudio]")
