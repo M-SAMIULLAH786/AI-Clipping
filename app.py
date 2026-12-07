@@ -2805,7 +2805,10 @@ def import_youtube():
                     capture_output=True, text=True, encoding="utf-8", errors="replace",
                     timeout=30, check=False,
                 )
-                if probe.returncode == 0 and "video" in probe.stdout.lower() and "audio" in probe.stdout.lower():
+                # Accept any valid video stream here. Some legitimate uploads have no
+                # audio track; _ensure_video_has_audio() below adds a silent AAC
+                # track so downstream transcription/rendering can handle them.
+                if probe.returncode == 0 and "video" in probe.stdout.lower():
                     videos.append(candidate)
             if return_code != 0 or not videos:
                 last_error = ""
@@ -2828,6 +2831,12 @@ def import_youtube():
                     jobs[job_id]["events"].append({"kind": "error", "message": detail})
                 return
             target = _ensure_video_has_audio(target)
+            if not target.is_file() or target.stat().st_size == 0:
+                detail = "The downloaded video could not be finalized. Check available disk space and try again."
+                with jobs_lock:
+                    jobs[job_id].update(status="error", stage="Finalizing video failed", detail=detail, error=detail)
+                    jobs[job_id]["events"].append({"kind": "error", "message": detail})
+                return
             safe_name = secure_filename(target.name) or f"youtube_{job_id}.mp4"
             with jobs_lock:
                 jobs[job_id].update(filename=safe_name, status="uploaded", progress=100,
