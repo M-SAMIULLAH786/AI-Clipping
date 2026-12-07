@@ -986,7 +986,7 @@ with tab2:
                                 raise RuntimeError("Demucs finished but its vocals output was not found.")
                             vocals_path=work/"preserved_speech.wav"
                             shutil.copy2(vocal_candidates[0],vocals_path)
-                        speech_input_index=2 if dual_active else 1
+                        speech_input_index=(3 if dual_active else 2) if add_audio else (2 if dual_active else 1)
                         args+=["-i",str(vocals_path)]
                     if not mute_original and not force_replace_audio and source_has_audio and original_volume>0:
                         if preserve_speech and speech_input_index is not None:
