@@ -267,7 +267,9 @@ def map_ytdlp_error(message: str):
                                "downloaded file is empty", "sign in", "login required",
                                "confirm you're not a bot", "bot check", "http error 429")):
         return PlatformBlocked("This platform is blocking downloads from the hosted cloud server. Upload the video file instead, or use Clipify's desktop app from your own internet connection.")
-    if any(x in text for x in ("private video", "video unavailable", "members-only", "not available in your country",
+    if any(x in text for x in ("video unavailable", "this video is not available", "video is not available")):
+        return PlatformBlocked("YouTube did not make this video available to Clipify's hosted server. The link may be unavailable, private, region-restricted, or blocked for cloud downloads. First check that it plays publicly in a private browser window. If it does, upload the video file here or use Clipify Desktop from your own internet connection.")
+    if any(x in text for x in ("private video", "members-only", "not available in your country",
                                "this video is private", "age-restricted", "login")):
         return PrivateOrRestricted("This video is private or restricted. Make sure it is publicly accessible, or upload a video file you are allowed to use.")
     if any(x in text for x in ("longer than", "duration limit", "30 minutes")):
