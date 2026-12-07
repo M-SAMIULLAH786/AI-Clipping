@@ -818,7 +818,7 @@ with tab2:
                             if not second_rows:
                                 raise RuntimeError("No speech was detected in the second video for subtitles.")
                             second_srt=work/"second_video_subtitles.srt"
-                            second_srt.write_text("\\n".join(second_rows),encoding="utf-8")
+                            second_srt.write_text("\n".join(second_rows),encoding="utf-8")
                             second_srt_path=second_srt.as_posix().replace(":","\\\\:").replace("'","\\\\'")
                             second_filters.append(f"subtitles='{second_srt_path}':force_style='FontName=DejaVu Sans,FontSize=16,Bold=1,Outline=2,Alignment=2,MarginV=30'")
                         for si,item in enumerate(second_overlay_items):
