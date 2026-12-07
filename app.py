@@ -2946,6 +2946,71 @@ def get_global_logo():
     return jsonify({"error": "No logo found."}), 404
 
 
+
+@app.post("/api/music/identify")
+def identify_music():
+    """Identify music in the loaded source video using Shazam matching."""
+    payload = request.get_json(silent=True) or {}
+    job_id = str(payload.get("job_id", "")).strip()
+    job_dir = _safe_job_directory(job_id)
+    if not job_dir or not job_dir.is_dir():
+        return jsonify({"ok": False, "error": "Load a video first, then try music recognition."}), 400
+    input_dir = job_dir / "input"
+    candidates = sorted(p for p in input_dir.iterdir() if p.is_file() and p.suffix.lower() in {".mp4", ".mov", ".mkv", ".webm", ".avi", ".m4v"}) if input_dir.is_dir() else []
+    if not candidates:
+        return jsonify({"ok": False, "error": "The original source video could not be found."}), 404
+    source = candidates[0]
+    ffmpeg = _ffmpeg_path()
+    if not ffmpeg:
+        return jsonify({"ok": False, "error": "FFmpeg is required for music recognition."}), 503
+    duration = _media_duration_seconds(str(source)) or 0
+    if duration <= 0:
+        return jsonify({"ok": False, "error": "Could not read the source video's duration."}), 422
+    start_at = max(0.0, min(max(0.0, duration - 15.0), duration * 0.25))
+    import tempfile
+    sample_path = None
+    try:
+        with tempfile.NamedTemporaryFile(prefix="clipify-music-", suffix=".mp3", delete=False) as temp:
+            sample_path = Path(temp.name)
+        command = [str(ffmpeg), "-hide_banner", "-loglevel", "error", "-y", "-ss", f"{start_at:.2f}", "-i", str(source), "-t", "15", "-vn", "-ac", "1", "-ar", "44100", "-b:a", "128k", str(sample_path)]
+        extracted = subprocess.run(command, capture_output=True, text=True, timeout=90)
+        if extracted.returncode != 0 or not sample_path.is_file() or sample_path.stat().st_size < 2048:
+            return jsonify({"ok": False, "error": "Could not extract a clear audio sample. Check that the video contains audible sound."}), 422
+        try:
+            from shazamio import Shazam
+        except ImportError:
+            return jsonify({"ok": False, "error": "Music recognition dependency is missing. Update dependencies and restart Clipify AI."}), 503
+        import asyncio
+        async def _recognize():
+            return await Shazam().recognize(str(sample_path))
+        try:
+            result = asyncio.run(asyncio.wait_for(_recognize(), timeout=45))
+        except Exception:
+            logger.exception("Music recognition request failed")
+            return jsonify({"ok": False, "error": "Music recognition service is temporarily unavailable. Please try again later."}), 502
+        track = result.get("track") if isinstance(result, dict) else None
+        if not isinstance(track, dict) or not (track.get("title") or track.get("subtitle")):
+            return jsonify({"ok": True, "matched": False, "message": "No confident song match was found. Try a section with clearer music.", "sample_start": round(start_at, 1)})
+        images = track.get("images") or {}
+        album = ""
+        for section in track.get("sections") or []:
+            metadata = section.get("metadata", []) if isinstance(section, dict) else []
+            for item in metadata:
+                if str(item.get("title", "")).lower() == "album":
+                    album = str(item.get("text", "")).strip()
+                    if album:
+                        break
+            if album:
+                break
+        share = track.get("share") or {}
+        return jsonify({"ok": True, "matched": True, "title": str(track.get("title", ""))[:200], "artist": str(track.get("subtitle", ""))[:200], "album": album[:200], "cover": str(images.get("coverart") or images.get("coverarthq") or "")[:1000], "url": str(track.get("url") or share.get("href") or "")[:1000], "sample_start": round(start_at, 1)})
+    finally:
+        if sample_path:
+            try:
+                sample_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+
 @app.post("/api/start")
 def start():
     raw_payload = request.get_json(silent=True)
