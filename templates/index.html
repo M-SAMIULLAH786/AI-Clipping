@@ -683,6 +683,22 @@
             <div class="preview-actions"><button class="ghost" id="previewReview">Open Editor</button><button
                 class="ghost" id="openOutput2">Open Output</button></div>
           </section>
+        <article class="panel music-recognition-panel" id="musicRecognitionPanel">
+          <div class="music-recognition-head">
+            <div><span class="kicker">AUDIO INTELLIGENCE</span><h2>Music Recognition</h2>
+              <p>Identify songs playing in your original video, including title, artist and album when available.</p>
+            </div>
+            <button class="primary" type="button" id="identifyMusicBtn">♫ Identify Music</button>
+          </div>
+          <div id="musicRecognitionStatus" class="music-recognition-status" role="status" aria-live="polite">Ready to scan the source video's audio.</div>
+          <div id="musicRecognitionResult" class="music-recognition-result" hidden>
+            <img id="musicRecognitionCover" alt="Album artwork" hidden>
+            <div class="music-recognition-copy"><h3 id="musicRecognitionTitle"></h3><p id="musicRecognitionArtist"></p><p id="musicRecognitionAlbum"></p>
+              <a id="musicRecognitionLink" href="#" target="_blank" rel="noopener noreferrer" hidden>Open song details ↗</a>
+            </div>
+          </div>
+          <small class="music-recognition-note">Uses a short audio sample and an online music-matching service. Results depend on audio clarity and service availability; not every recording can be identified.</small>
+        </article>
         </aside>
       </div>
       <section class="panel progress-panel" id="progressPanel" data-state="idle" hidden>
@@ -740,22 +756,7 @@
         </article>
         <div class="result-grid" id="resultGrid"></div>
 
-        <article class="panel music-recognition-panel" id="musicRecognitionPanel">
-          <div class="music-recognition-head">
-            <div><span class="kicker">AUDIO INTELLIGENCE</span><h2>Music Recognition</h2>
-              <p>Identify songs playing in your original video, including title, artist and album when available.</p>
-            </div>
-            <button class="primary" type="button" id="identifyMusicBtn">♫ Identify Music</button>
-          </div>
-          <div id="musicRecognitionStatus" class="music-recognition-status" role="status" aria-live="polite">Ready to scan the source video's audio.</div>
-          <div id="musicRecognitionResult" class="music-recognition-result" hidden>
-            <img id="musicRecognitionCover" alt="Album artwork" hidden>
-            <div class="music-recognition-copy"><h3 id="musicRecognitionTitle"></h3><p id="musicRecognitionArtist"></p><p id="musicRecognitionAlbum"></p>
-              <a id="musicRecognitionLink" href="#" target="_blank" rel="noopener noreferrer" hidden>Open song details ↗</a>
-            </div>
-          </div>
-          <small class="music-recognition-note">Uses a short audio sample and an online music-matching service. Results depend on audio clarity and service availability; not every recording can be identified.</small>
-        </article>
+
       </section>
     </section>
 
