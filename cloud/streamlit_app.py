@@ -629,7 +629,12 @@ with tab2:
             replacement_music=None
             music_volume=0.5
             original_volume=0.7
+            original_bass=0.0
+            original_treble=0.0
+            compressor=False
+            normalize=False
             loop_music=True
+            fade_in=0.0
             fade_out=0.0
             if add_audio:
                 st.caption("Choose a track from your PC or a direct downloadable audio link. The export automatically fits the video length.")
