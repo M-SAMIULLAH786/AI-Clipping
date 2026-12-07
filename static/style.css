@@ -3612,3 +3612,18 @@ footer {
   margin-top: 6px;
   text-align: center;
 }
+
+
+/* Music Recognition */
+.music-recognition-panel{margin-top:18px;padding:20px}
+.music-recognition-head{display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap}
+.music-recognition-head h2{margin:5px 0}
+.music-recognition-head p,.music-recognition-note{color:var(--muted,#9ca3af);font-size:.86rem}
+.music-recognition-status{margin-top:16px;padding:11px 13px;border:1px solid rgba(255,255,255,.09);border-radius:10px;color:var(--muted,#a1a1aa);background:rgba(255,255,255,.025)}
+.music-recognition-result{display:flex;align-items:center;gap:16px;margin-top:16px;padding:14px;border:1px solid rgba(255,255,255,.1);border-radius:12px;background:rgba(255,255,255,.035)}
+.music-recognition-result img{width:88px;height:88px;object-fit:cover;border-radius:9px;background:#171717}
+.music-recognition-copy h3{margin:0 0 5px;font-size:1.08rem}
+.music-recognition-copy p{margin:3px 0;color:var(--muted,#a1a1aa)}
+.music-recognition-copy a{display:inline-block;margin-top:8px;color:var(--accent,#d6b388)}
+.music-recognition-note{display:block;margin-top:12px;line-height:1.5}
+#identifyMusicBtn:disabled{opacity:.65;cursor:wait}
