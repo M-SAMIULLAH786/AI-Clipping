@@ -6,4 +6,4 @@ python-dotenv
 customtkinter
 scipy>=1.10.0
 numpy>=1.24.0
-shazamio>=0.8.1
+shazamio>=0.9.0
