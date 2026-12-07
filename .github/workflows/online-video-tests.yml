@@ -1,0 +1,25 @@
+name: Online video safety tests
+on:
+  push:
+    paths:
+      - "cloud/online_video.py"
+      - "cloud/streamlit_app.py"
+      - "tests/test_online_video.py"
+      - ".github/workflows/online-video-tests.yml"
+  pull_request:
+    paths:
+      - "cloud/online_video.py"
+      - "cloud/streamlit_app.py"
+      - "tests/test_online_video.py"
+      - ".github/workflows/online-video-tests.yml"
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: python -m pip install --upgrade pip pytest requests
+      - run: python -m py_compile cloud/online_video.py cloud/streamlit_app.py
+      - run: python -m pytest -q tests/test_online_video.py
