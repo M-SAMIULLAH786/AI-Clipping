@@ -2967,7 +2967,7 @@ def identify_music():
     duration = _media_duration_seconds(str(source)) or 0
     if duration <= 0:
         return jsonify({"ok": False, "error": "Could not read the source video's duration."}), 422
-    start_at = max(0.0, min(max(0.0, duration - 15.0), duration * 0.25))
+    start_at = max(0.0, min(max(0.0, duration - 12.0), duration * 0.25))
     import tempfile
     sample_path = None
     try:
@@ -2982,7 +2982,7 @@ def identify_music():
         except ImportError:
             return jsonify({"ok": False, "error": "Music recognition dependency is missing. Update dependencies and restart Clipify AI."}), 503
         import asyncio
-            async def _recognize():
+        async def _recognize():
             async with Shazam() as recognizer:
                 return await recognizer.recognize(str(sample_path))
         try:
