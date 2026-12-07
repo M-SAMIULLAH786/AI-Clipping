@@ -33,8 +33,8 @@ def dur(p):
     if r.returncode: raise RuntimeError("Invalid video.")
     return float(r.stdout.strip())
 def download_online_video(url,work):
-    """Fetch one public video URL without login cookies."""
-    import ipaddress, socket
+    """Download one public video URL, trying adaptive and single-file formats."""
+    import ipaddress, socket, shutil as _shutil
     from urllib.parse import urlparse
     parsed=urlparse((url or "").strip())
     if parsed.scheme not in ("http","https") or not parsed.hostname:
@@ -52,28 +52,76 @@ def download_online_video(url,work):
         import yt_dlp
     except ImportError:
         raise RuntimeError("Online URL support is not installed yet. Retry after the app rebuilds.")
-    options={"outtmpl":str(work/"online_source.%(ext)s"),
-        "noplaylist":True,"quiet":True,"no_warnings":False,"merge_output_format":"mp4",
-        "restrictfilenames":True,"socket_timeout":30,"retries":3,"fragment_retries":3,
-        "max_filesize":1024*1024*1024,
-        "match_filter":yt_dlp.utils.match_filter_func("duration <= 1800"),
-        "extractor_args":{"youtube":{"player_client":["default"]}},
-        "remote_components":{"ejs:github"}}
-    try:
-        with yt_dlp.YoutubeDL(options) as ydl:
-            info=ydl.extract_info(url,download=True)
-        if info.get("_type")=="playlist": raise RuntimeError("Playlists are not supported. Paste one video link.")
-        if info.get("duration") and info["duration"]>1800: raise RuntimeError("Online videos must be 30 minutes or shorter.")
-    except Exception as exc:
-        details=str(exc)
-        if "Requested format is not available" in details or "No video formats found" in details:
-            raise RuntimeError("This platform did not expose a downloadable video stream to the cloud downloader. Try a direct public video link or another supported source. "+details[-350:])
-        raise RuntimeError("Could not fetch this video. It may be private, restricted, unsupported, or blocked by the platform. "+details[-500:])
-    candidates=[p for p in work.glob("online_source.*") if p.is_file() and p.suffix.lower() in (".mp4",".mkv",".webm",".mov",".m4v")]
-    if not candidates: raise RuntimeError("The platform did not provide a supported video file.")
-    video=max(candidates,key=lambda p:p.stat().st_size)
-    if video.stat().st_size>1024*1024*1024: raise RuntimeError("Video exceeds the 1 GB download limit.")
-    return video,info
+
+    # Do not pin YouTube to a single player client: platforms expose different
+    # format sets. Try adaptive streams first, then a pre-combined file.
+    format_choices=("bestvideo*+bestaudio/best","best","bestvideo+bestaudio/best")
+    failures=[]
+    for attempt,format_selector in enumerate(format_choices,1):
+        attempt_dir=work/f"online_attempt_{attempt}"
+        attempt_dir.mkdir(exist_ok=True)
+        options={
+            "format":format_selector,
+            "outtmpl":str(attempt_dir/"source.%(ext)s"),
+            "noplaylist":True,"quiet":True,"no_warnings":True,
+            "merge_output_format":"mp4",
+            "restrictfilenames":True,"socket_timeout":35,"retries":5,
+            "fragment_retries":5,"file_access_retries":3,
+            "max_filesize":1024*1024*1024,
+            "match_filter":yt_dlp.utils.match_filter_func("duration <= 1800"),
+            "remote_components":{"ejs:github"},
+            "continuedl":False,"overwrites":True,
+        }
+        try:
+            with yt_dlp.YoutubeDL(options) as ydl:
+                info=ydl.extract_info(url,download=True)
+            if not info: raise RuntimeError("The platform returned no video information.")
+            if info.get("_type")=="playlist": raise RuntimeError("Playlists are not supported. Paste one video link.")
+            if info.get("duration") and info["duration"]>1800:
+                raise RuntimeError("Online videos must be 30 minutes or shorter.")
+            candidates=[]
+            # Prefer yt-dlp's actual output paths (including merged output).
+            for item in info.get("requested_downloads") or []:
+                for key in ("filepath","_filename"):
+                    value=item.get(key)
+                    if value:
+                        p=Path(value)
+                        if p.is_file(): candidates.append(p)
+            for key in ("filepath","_filename"):
+                value=info.get(key)
+                if value:
+                    p=Path(value)
+                    if p.is_file(): candidates.append(p)
+            candidates.extend(p for p in attempt_dir.rglob("*") if p.is_file())
+            # Keep only non-empty media files; yt-dlp can leave zero-byte
+            # placeholders when a platform interrupts a format download.
+            valid=[]
+            for p in candidates:
+                try:
+                    if p.stat().st_size>=64*1024 and p.suffix.lower() in (".mp4",".mkv",".webm",".mov",".m4v"):
+                        valid.append(p)
+                except OSError:
+                    pass
+            if valid:
+                video=max(set(valid),key=lambda p:p.stat().st_size)
+                if video.stat().st_size>1024*1024*1024:
+                    raise RuntimeError("Video exceeds the 1 GB download limit.")
+                # Verify the downloaded file is actually readable by FFmpeg.
+                probe=subprocess.run(["ffprobe","-v","error","-show_entries","format=duration","-of","default=noprint_wrappers=1:nokey=1",str(video)],capture_output=True,text=True,timeout=25)
+                if probe.returncode==0 and probe.stdout.strip():
+                    final=work/f"online_source{video.suffix.lower()}"
+                    if video.resolve()!=final.resolve(): _shutil.copy2(video,final)
+                    return final,info
+                failures.append(f"Attempt {attempt}: downloaded media failed FFprobe validation.")
+            else:
+                failures.append(f"Attempt {attempt}: no non-empty video file was produced.")
+        except Exception as exc:
+            details=str(exc)
+            if "duration" in details.lower() and ("30 minutes" in details or "match filter" in details.lower()):
+                raise RuntimeError("Online videos must be 30 minutes or shorter.")
+            failures.append(f"Attempt {attempt}: {details[-350:]}")
+    raise RuntimeError("Could not obtain a usable video file after trying multiple format options. The platform may block cloud downloads or require access that this app does not have. "+" | ".join(failures[-3:]))
+
 
 def detect_silence(video,threshold_db=-35,min_silence=0.7):
     """Return silence intervals from FFmpeg silencedetect."""
