@@ -751,6 +751,14 @@ with tab2:
             elif remix_mode=="Mix licensed music under original audio":
                 st.info("This adds your licensed music but keeps the original audio. If the original contains copyrighted music, it may still trigger a claim.")
             force_replace_audio=(remix_mode=="Replace all source audio with licensed music")
+            preserve_speech=st.checkbox(
+                "🎙️ Preserve speech while removing background music (experimental)",
+                value=False,key="quick_preserve_speech",
+                disabled=force_replace_audio,
+                help="Uses optional Demucs AI source separation to keep the vocal stem and discard the music stem. Speech and music can overlap, so results vary."
+            )
+            if preserve_speech:
+                st.info("AI voice preservation needs the optional Demucs package and can be slow on free cloud hardware. If unavailable, rendering will stop with an installation message rather than silently deleting your speech.")
             def sync_mute_audio():
                 if st.session_state.get("quick_mute_original"):
                     st.session_state["quick_add_audio"]=True
@@ -958,8 +966,33 @@ with tab2:
                     audio_maps=[]
                     audio_probe=subprocess.run(["ffprobe","-v","error","-select_streams","a:0","-show_entries","stream=index","-of","csv=p=0",str(video)],capture_output=True,text=True)
                     source_has_audio=audio_probe.returncode==0 and bool(audio_probe.stdout.strip())
+                    speech_input_index=None
+                    if preserve_speech:
+                        if not source_has_audio:
+                            raise RuntimeError("The main video has no audio track to separate.")
+                        import importlib.util
+                        if importlib.util.find_spec("demucs") is None and shutil.which("demucs") is None:
+                            raise RuntimeError("AI voice preservation is not installed in this Streamlit environment. Install Demucs (pip install demucs) in the app environment, then restart. For now, turn this checkbox off or use Replace mode to remove all original audio.")
+                        source_audio=work/"source_audio_for_separation.wav"
+                        ff(["-ss",str(start),"-i",str(video),"-t",str(end-start),"-vn","-ac","2","-ar","44100",str(source_audio)])
+                        with st.spinner("Separating speech from background music with Demucs AI..."):
+                            demucs_output=work/"demucs_output"
+                            demucs_cmd=[sys.executable,"-m","demucs","--two-stems","vocals","-n","htdemucs","--out",str(demucs_output),str(source_audio)]
+                            demucs_run=subprocess.run(demucs_cmd,capture_output=True,text=True,timeout=900)
+                            if demucs_run.returncode!=0:
+                                raise RuntimeError("Demucs could not separate the audio: "+(demucs_run.stderr[-1200:] or demucs_run.stdout[-1200:]))
+                            vocal_candidates=list(demucs_output.rglob("vocals.wav"))
+                            if not vocal_candidates:
+                                raise RuntimeError("Demucs finished but its vocals output was not found.")
+                            vocals_path=work/"preserved_speech.wav"
+                            shutil.copy2(vocal_candidates[0],vocals_path)
+                        speech_input_index=2 if dual_active else 1
+                        args+=["-i",str(vocals_path)]
                     if not mute_original and not force_replace_audio and source_has_audio and original_volume>0:
-                        original_filter=f"[0:a:0]atempo={speed},volume={original_volume},bass=g={original_bass}:f=100,treble=g={original_treble}:f=5000,atrim=duration={output_seconds:.4f},asetpts=PTS-STARTPTS"
+                        if preserve_speech and speech_input_index is not None:
+                            original_filter=f"[{speech_input_index}:a:0]atempo={speed},volume={original_volume},atrim=duration={output_seconds:.4f},asetpts=PTS-STARTPTS"
+                        else:
+                            original_filter=f"[0:a:0]atempo={speed},volume={original_volume},bass=g={original_bass}:f=100,treble=g={original_treble}:f=5000,atrim=duration={output_seconds:.4f},asetpts=PTS-STARTPTS"
                         if compressor: original_filter+=",acompressor=threshold=0.125:ratio=3:attack=20:release=250"
                         filters.append(original_filter+"[orig]")
                         audio_maps.append("[orig]")
