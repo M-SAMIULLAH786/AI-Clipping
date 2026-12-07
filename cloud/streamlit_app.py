@@ -933,7 +933,7 @@ with tab_transcript:
         add_anime_avatar=st.checkbox("🎭 Enable speaking avatar",value=False,key="voiceover_add_anime_avatar")
         avatar_segments=[]
         if add_anime_avatar:
-            st.caption("Choose one of the four portrait avatars. It appears as a small overlay in the selected video corner.")
+            st.caption("Choose a portrait avatar. It stays as a still image on screen while the generated voice speaks (no mouth animation).")
             avatar_style=st.radio("Avatar Style",["Anime","Person"],horizontal=True,key="voiceover_avatar_style")
             avatar_gender=st.radio("Gender",["Male","Female"],horizontal=True,key="voiceover_anime_gender")
             avatar_sheet=load_avatar_sheet()
@@ -1034,8 +1034,13 @@ with tab_transcript:
                             seg["end"]=min(seg["end"],total_for_avatar)
                         if total_for_avatar>300: raise RuntimeError("Anime avatar rendering is limited to 5 minutes per export on free CPU hosting. Disable the avatar or shorten the video.")
                         avatar_id=f"{avatar_style.lower()}_{avatar_gender.lower()}"
-                        avatar_dir,avatar_frames=create_avatar_frames(narration,work,avatar_id,total_for_avatar,12)
-                        avatar_input=work/"avatar_%06d.png"
+                        # Keep the selected portrait completely static: the previous
+                        # audio-reactive mouth overlay was inaccurate on different faces.
+                        from PIL import Image
+                        avatar_boxes={"anime_male":(0,0,96,96),"anime_female":(96,0,192,96),"person_male":(0,96,96,192),"person_female":(96,96,192,192)}
+                        avatar_portrait=load_avatar_sheet().crop(avatar_boxes[avatar_id]).resize((512,512),Image.Resampling.LANCZOS)
+                        avatar_image=work/"selected_avatar.png"
+                        avatar_portrait.save(avatar_image,optimize=True)
                         avatar_video=work/"anime_avatar_composite.mp4"
                         n=len(avatar_segments)
                         filters=[]
@@ -1055,7 +1060,7 @@ with tab_transcript:
                             filters.append(f"{main_stream}{src}overlay=x={x}:y={y}:eof_action=pass:enable='between(t,{seg['start']:.3f},{seg['end']:.3f})'{dst}")
                         filters.append(f"[v{n-1}]null[outv]")
                         fc=";".join(filters)
-                        ff(["-i",str(final_video),"-framerate","12","-i",str(avatar_dir/"avatar_%06d.png"),"-filter_complex",fc,"-map","[outv]","-map","0:a?","-c:v","libx264","-preset","veryfast","-crf","23","-c:a","copy","-movflags","+faststart",str(avatar_video)])
+                        ff(["-i",str(final_video),"-loop","1","-i",str(avatar_image),"-filter_complex",fc,"-map","[outv]","-map","0:a?","-c:v","libx264","-preset","veryfast","-crf","23","-c:a","copy","-movflags","+faststart","-shortest",str(avatar_video)])
                         final_video=avatar_video
                     final_bytes=final_video.read_bytes()
                     st.success(f"Voiceover created. Script narration: {cursor:.1f}s · Final video: {final_duration:.1f}s · Speakers: {speaker_count}")
