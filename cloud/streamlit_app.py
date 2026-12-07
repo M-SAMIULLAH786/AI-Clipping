@@ -69,6 +69,75 @@ def identify_music(video, work):
             "cover":str(value("photo_url","") or ""),"url":str(value("shazam_url","") or value("url","") or ""),
             "sample_start":round(start_at,1)}
 
+
+def smart_reframe_video(source, output, width, height, max_seconds):
+    """Face-aware split-panel crop. Falls back to centered framing when no face is found."""
+    try:
+        import cv2
+    except ImportError as exc:
+        raise RuntimeError("Smart face framing is not installed yet. Wait for Streamlit to rebuild.") from exc
+    cap=cv2.VideoCapture(str(source))
+    if not cap.isOpened():
+        raise RuntimeError("Could not open the second video for smart framing.")
+    fps=float(cap.get(cv2.CAP_PROP_FPS) or 25.0)
+    fps=max(1.0,min(fps,60.0))
+    source_w=int(cap.get(cv2.CAP_PROP_FRAME_WIDTH) or 0)
+    source_h=int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT) or 0)
+    if source_w<2 or source_h<2:
+        cap.release()
+        raise RuntimeError("The second video has invalid dimensions.")
+    scale=max(width/source_w,height/source_h)
+    scaled_w=max(width,int(round(source_w*scale)))
+    scaled_h=max(height,int(round(source_h*scale)))
+    face=cv2.CascadeClassifier(cv2.data.haarcascades+"haarcascade_frontalface_default.xml")
+    if face.empty():
+        cap.release()
+        raise RuntimeError("The face detector could not be loaded.")
+    temp=output.with_name(output.stem+"_silent.mp4")
+    writer=cv2.VideoWriter(str(temp),cv2.VideoWriter_fourcc(*"mp4v"),fps,(width,height))
+    if not writer.isOpened():
+        cap.release()
+        raise RuntimeError("Could not create the smart-framed video.")
+    frame_no=0
+    crop_x=(scaled_w-width)/2
+    crop_y=(scaled_h-height)/2
+    smooth_x=crop_x
+    smooth_y=crop_y
+    max_frames=max(1,int(max_seconds*fps))
+    try:
+        while frame_no<max_frames:
+            ok,frame=cap.read()
+            if not ok: break
+            if frame_no%5==0:
+                small=cv2.resize(frame,(min(640,source_w),max(1,int(source_h*min(640,source_w)/source_w))))
+                gray=cv2.cvtColor(small,cv2.COLOR_BGR2GRAY)
+                faces=face.detectMultiScale(gray,scaleFactor=1.12,minNeighbors=5,minSize=(24,24))
+                if len(faces):
+                    fx,fy,fw,fh=max(faces,key=lambda z:z[2]*z[3])
+                    factor=source_w/small.shape[1]
+                    face_cx=(fx+fw/2)*factor*scale
+                    face_cy=(fy+fh/2)*factor*scale
+                    target_x=max(0,min(scaled_w-width,face_cx-width*0.5))
+                    target_y=max(0,min(scaled_h-height,face_cy-height*0.40))
+                    smooth_x=0.72*smooth_x+0.28*target_x
+                    smooth_y=0.72*smooth_y+0.28*target_y
+            resized=cv2.resize(frame,(scaled_w,scaled_h),interpolation=cv2.INTER_AREA if scale<1 else cv2.INTER_LINEAR)
+            x=max(0,min(scaled_w-width,int(round(smooth_x))))
+            y=max(0,min(scaled_h-height,int(round(smooth_y))))
+            panel=resized[y:y+height,x:x+width]
+            if panel.shape[1]!=width or panel.shape[0]!=height:
+                panel=cv2.resize(panel,(width,height))
+            writer.write(panel)
+            frame_no+=1
+    finally:
+        cap.release()
+        writer.release()
+    if frame_no==0 or not temp.exists() or temp.stat().st_size==0:
+        raise RuntimeError("No frames could be processed for smart framing.")
+    ff(["-i",str(temp),"-i",str(source),"-map","0:v:0","-map","1:a:0?","-c:v","libx264","-preset","veryfast","-crf","23","-c:a","aac","-shortest","-movflags","+faststart",str(output)])
+    temp.unlink(missing_ok=True)
+    return frame_no/fps
+
 def detect_silence(video,threshold_db=-35,min_silence=0.7):
     """Return silence intervals from FFmpeg silencedetect."""
     exe=shutil.which("ffmpeg")
@@ -559,6 +628,7 @@ with tab2:
                 dual_video=st.file_uploader("Upload second video (e.g. Subway Surfers gameplay)",type=["mp4","mov","mkv","webm","avi","m4v"],key="quick_dual_video")
                 dual_layout=st.selectbox("Split layout",["Top / Bottom","Side by Side"],help="Top / Bottom is ideal for vertical gameplay shorts.")
                 second_fit=st.selectbox("Second video framing",["Match first video (same panel size)","Fit full video (no cropping)"],index=0,help="Match first video makes both split-screen panels exactly the same size and fills each panel consistently. Fit full video preserves the entire second frame with padding.")
+                smart_subject_framing=st.checkbox("AI face tracking (keep the face in view)",value=False,key="quick_dual_smart_face",help="Tracks a visible face and adjusts the crop as it moves. If no face is detected, it uses centered framing.")
                 mute_second_audio=st.checkbox("Mute second video's audio",value=True,key="quick_dual_mute_audio")
                 if not mute_second_audio:
                     second_audio_volume=st.slider("Second video audio volume (%)",0,200,70,5,key="quick_dual_audio_volume")/100
@@ -760,6 +830,11 @@ with tab2:
                     if dual_active:
                         second_path=work/("second_video"+Path(dual_video.name).suffix.lower())
                         second_path.write_bytes(dual_video.getvalue())
+                        if smart_subject_framing:
+                            tracked_path=work/"second_video_smart_framed.mp4"
+                            with st.spinner("Tracking faces and reframing the second video..."):
+                                smart_reframe_video(second_path,tracked_path,region_w if "region_w" in locals() else (w//2 if dual_layout=="Side by Side" else w),region_h if "region_h" in locals() else (h if dual_layout=="Side by Side" else h//2),output_seconds)
+                            second_path=tracked_path
                         args+=["-stream_loop","-1","-i",str(second_path)]
                     music_input_index=2 if dual_active else 1
                     if add_audio:
