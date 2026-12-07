@@ -33,97 +33,6 @@ def dur(p):
     r=subprocess.run(["ffprobe","-v","error","-show_entries","format=duration","-of","default=noprint_wrappers=1:nokey=1",str(p)],capture_output=True,text=True)
     if r.returncode: raise RuntimeError("Invalid video.")
     return float(r.stdout.strip())
-def download_online_video(url,work):
-    """Download one public video URL, trying adaptive and single-file formats."""
-    import ipaddress, socket, shutil as _shutil
-    from urllib.parse import urlparse
-    parsed=urlparse((url or "").strip())
-    if parsed.scheme not in ("http","https") or not parsed.hostname:
-        raise ValueError("Enter a valid public http:// or https:// video URL.")
-    host=parsed.hostname.lower()
-    if host=="localhost" or host.endswith((".local",".internal")):
-        raise ValueError("Local and private network URLs are not supported.")
-    try:
-        addresses={item[4][0] for item in socket.getaddrinfo(host,None)}
-        if not addresses or any(not ipaddress.ip_address(addr).is_global for addr in addresses):
-            raise ValueError("Private or local network URLs are not supported.")
-    except socket.gaierror:
-        raise ValueError("The video URL host could not be reached.")
-    try:
-        import yt_dlp
-    except ImportError:
-        raise RuntimeError("Online URL support is not installed yet. Retry after the app rebuilds.")
-
-    # Do not pin YouTube to a single player client: platforms expose different
-    # format sets. Try adaptive streams first, then a pre-combined file.
-    format_choices=("bestvideo*+bestaudio/best","best","bestvideo+bestaudio/best")
-    failures=[]
-    for attempt,format_selector in enumerate(format_choices,1):
-        attempt_dir=work/f"online_attempt_{attempt}"
-        attempt_dir.mkdir(exist_ok=True)
-        options={
-            "format":format_selector,
-            "outtmpl":str(attempt_dir/"source.%(ext)s"),
-            "noplaylist":True,"quiet":True,"no_warnings":True,
-            "merge_output_format":"mp4",
-            "restrictfilenames":True,"socket_timeout":35,"retries":5,
-            "fragment_retries":5,"file_access_retries":3,
-            "max_filesize":1024*1024*1024,
-            "match_filter":yt_dlp.utils.match_filter_func("duration <= 1800"),
-            "remote_components":{"ejs:github"},
-            "continuedl":False,"overwrites":True,
-        }
-        try:
-            with yt_dlp.YoutubeDL(options) as ydl:
-                info=ydl.extract_info(url,download=True)
-            if not info: raise RuntimeError("The platform returned no video information.")
-            if info.get("_type")=="playlist": raise RuntimeError("Playlists are not supported. Paste one video link.")
-            if info.get("duration") and info["duration"]>1800:
-                raise RuntimeError("Online videos must be 30 minutes or shorter.")
-            candidates=[]
-            # Prefer yt-dlp's actual output paths (including merged output).
-            for item in info.get("requested_downloads") or []:
-                for key in ("filepath","_filename"):
-                    value=item.get(key)
-                    if value:
-                        p=Path(value)
-                        if p.is_file(): candidates.append(p)
-            for key in ("filepath","_filename"):
-                value=info.get(key)
-                if value:
-                    p=Path(value)
-                    if p.is_file(): candidates.append(p)
-            candidates.extend(p for p in attempt_dir.rglob("*") if p.is_file())
-            # Keep only non-empty media files; yt-dlp can leave zero-byte
-            # placeholders when a platform interrupts a format download.
-            valid=[]
-            for p in candidates:
-                try:
-                    if p.stat().st_size>=64*1024 and p.suffix.lower() in (".mp4",".mkv",".webm",".mov",".m4v"):
-                        valid.append(p)
-                except OSError:
-                    pass
-            if valid:
-                video=max(set(valid),key=lambda p:p.stat().st_size)
-                if video.stat().st_size>1024*1024*1024:
-                    raise RuntimeError("Video exceeds the 1 GB download limit.")
-                # Verify the downloaded file is actually readable by FFmpeg.
-                probe=subprocess.run(["ffprobe","-v","error","-show_entries","format=duration","-of","default=noprint_wrappers=1:nokey=1",str(video)],capture_output=True,text=True,timeout=25)
-                if probe.returncode==0 and probe.stdout.strip():
-                    final=work/f"online_source{video.suffix.lower()}"
-                    if video.resolve()!=final.resolve(): _shutil.copy2(video,final)
-                    return final,info
-                failures.append(f"Attempt {attempt}: downloaded media failed FFprobe validation.")
-            else:
-                failures.append(f"Attempt {attempt}: no non-empty video file was produced.")
-        except Exception as exc:
-            details=str(exc)
-            if "duration" in details.lower() and ("30 minutes" in details or "match filter" in details.lower()):
-                raise RuntimeError("Online videos must be 30 minutes or shorter.")
-            failures.append(f"Attempt {attempt}: {details[-350:]}")
-    raise RuntimeError("Could not obtain a usable video file after trying multiple format options. The platform may block cloud downloads or require access that this app does not have. "+" | ".join(failures[-3:]))
-
-
 def detect_silence(video,threshold_db=-35,min_silence=0.7):
     """Return silence intervals from FFmpeg silencedetect."""
     exe=shutil.which("ffmpeg")
@@ -498,39 +407,49 @@ def process_create_clips(video,work,ratio,burn,client):
         st.download_button(f"Download clip {i}",data,file_name=f"clipify_{i}.mp4",mime="video/mp4",key=f"dl_{i}")
     st.success(f"Created {len(clips)} clips.")
 
+@st.cache_data(ttl=3600,show_spinner=False)
+def youtube_public_preview(url):
+    """Fetch public embed metadata only; never downloads YouTube audiovisual content."""
+    response=requests.get("https://www.youtube.com/oembed",params={"url":url,"format":"json"},timeout=12)
+    response.raise_for_status()
+    data=response.json()
+    return {"title":data.get("title","YouTube video"),"author":data.get("author_name",""),"thumbnail":data.get("thumbnail_url","")}
+
 with tab1:
     ratio=st.selectbox("Output ratio",["9:16","1:1","4:5","16:9"])
     burn=st.checkbox("Burn subtitles",True)
     st.markdown("### Choose your video source")
     source_mode=st.radio("Video source",["Upload video","Online video URL"],horizontal=True,key="create_clips_source_mode")
-    upload=None; video_url=""
+    upload=None; video_url=""; youtube_import=None; youtube_url_mode=False
     if source_mode=="Upload video":
         upload=st.file_uploader("Upload video",type=["mp4","mov","mkv","webm","avi","m4v"],key="create_clips_upload")
         if upload: st.video(upload)
     else:
         video_url=st.text_input("Paste public video URL",placeholder="https://www.youtube.com/watch?v=...",key="create_clips_video_url")
-        st.caption("Public links only. We never request or store platform passwords, cookies or login tokens.")
-        st.caption("Only clip videos you own or have permission to use.")
-        with st.expander("Which links work best?"):
-            st.markdown("- **Most reliable:** direct .mp4, .mov, .webm or .mkv links")
-            st.markdown("- **Usually supported:** public Google Drive and Dropbox share links")
-            st.markdown("- **May be blocked by cloud servers:** YouTube, TikTok and Instagram")
-            st.markdown("- **Uploads always work best:** upload a video file if a platform blocks the cloud server")
-            st.markdown("- **Desktop app:** downloads from your own internet connection; [Open the desktop release page](https://github.com/sherlock-dev-ai/Clipify-AI-Video-Clipper-FREE/releases)")
-    if st.session_state.get("create_clips_platform_blocked") and source_mode=="Online video URL":
-        st.warning("This platform is blocking downloads from the hosted cloud server. **Next step:** upload the video file below, or open the desktop app from your own internet connection. Your URL is still in the box above.")
-        fallback_upload=st.file_uploader("Upload the video file instead",type=["mp4","mov","mkv","webm","avi","m4v"],key="create_clips_blocked_fallback_upload")
-        if fallback_upload and st.button("Create clips from uploaded video",key="create_clips_fallback_run",type="primary"):
+        st.caption("Only process videos you own or are authorized to edit. No passwords, cookies or login tokens are requested.")
+        url_kind=classify_url(video_url) if video_url.strip() else ""
+        youtube_url_mode=url_kind=="youtube"
+        if youtube_url_mode:
+            st.info("YouTube link detected. Clipify can preview the public video here. YouTube does not provide an official API for downloading arbitrary video files, so import the original file you own or are authorized to edit.")
             try:
-                with tempfile.TemporaryDirectory() as td:
-                    work=Path(td)
-                    video=work/Path(fallback_upload.name).name
-                    video.write_bytes(fallback_upload.getvalue())
-                    process_create_clips(video,work,ratio,burn,client)
-                st.session_state["create_clips_platform_blocked"]=False
-            except Exception as e:
-                st.error(f"Processing failed: {e}")
-    source_ready=(upload is not None) if source_mode=="Upload video" else bool(video_url.strip())
+                preview=youtube_public_preview(video_url)
+                st.markdown("**"+preview["title"]+"**")
+                if preview.get("author"): st.caption("Channel: "+preview["author"])
+                st.video(video_url)
+            except Exception:
+                st.video(video_url)
+                st.caption("Preview metadata is unavailable, but you can still provide an authorized video file below.")
+            st.markdown("**Import the video file to create clips**")
+            st.caption("For your own upload: open YouTube Studio → Content → video menu → Download. Then upload that MP4 here. You can also use an original file you already have.")
+            youtube_import=st.file_uploader("Select the authorized YouTube video file",type=["mp4","mov","mkv","webm","avi","m4v"],key="create_clips_youtube_import")
+        else:
+            st.caption("Public direct video and supported cloud-share links can be fetched automatically when the host permits it.")
+        with st.expander("Which links work best?"):
+            st.markdown("- **Automatic import:** direct .mp4, .mov, .webm or .mkv links")
+            st.markdown("- **Supported share links:** public Google Drive and Dropbox links")
+            st.markdown("- **YouTube:** preview the link, then import your authorized original video file")
+            st.markdown("- **Other platforms:** availability depends on their download permissions and cloud access")
+    source_ready=(upload is not None) if source_mode=="Upload video" else ((youtube_import is not None) if youtube_url_mode else bool(video_url.strip()))
     if st.button("Find highlights and create clips",type="primary",disabled=not source_ready):
         try:
             with tempfile.TemporaryDirectory() as td:
@@ -538,16 +457,17 @@ with tab1:
                 if source_mode=="Upload video":
                     video=work/Path(upload.name).name
                     video.write_bytes(upload.getvalue())
+                elif youtube_url_mode:
+                    video=work/Path(youtube_import.name).name
+                    video.write_bytes(youtube_import.getvalue())
+                    st.caption("Using the authorized video file supplied for the YouTube link.")
                 else:
                     with st.spinner("Fetching your online video..."):
                         video,online_info=download_online_video(video_url,work)
                     st.success("Video fetched: "+str(online_info.get("title") or video.name))
-                    st.session_state["create_clips_platform_blocked"]=False
                 process_create_clips(video,work,ratio,burn,client)
         except PlatformBlocked as e:
-            st.session_state["create_clips_platform_blocked"]=True
-            st.warning(str(e)+" Upload the video file below, or use the desktop app from your own internet connection.")
-            fallback_upload=st.file_uploader("Upload the video file instead",type=["mp4","mov","mkv","webm","avi","m4v"],key="create_clips_blocked_fallback_upload")
+            st.warning(str(e)+" This host does not permit the cloud server to fetch the file. Upload an authorized video file instead.")
         except OnlineVideoError as e:
             st.error(str(e))
         except Exception as e:
