@@ -2982,29 +2982,29 @@ def identify_music():
         except ImportError:
             return jsonify({"ok": False, "error": "Music recognition dependency is missing. Update dependencies and restart Clipify AI."}), 503
         import asyncio
-        async def _recognize():
-            return await Shazam().recognize(str(sample_path))
+            async def _recognize():
+            async with Shazam() as recognizer:
+                return await recognizer.recognize(str(sample_path))
         try:
             result = asyncio.run(asyncio.wait_for(_recognize(), timeout=45))
         except Exception:
             logger.exception("Music recognition request failed")
             return jsonify({"ok": False, "error": "Music recognition service is temporarily unavailable. Please try again later."}), 502
-        track = result.get("track") if isinstance(result, dict) else None
-        if not isinstance(track, dict) or not (track.get("title") or track.get("subtitle")):
+        track = result.get("track") if isinstance(result, dict) else getattr(result, "track", None)
+        if track is None:
             return jsonify({"ok": True, "matched": False, "message": "No confident song match was found. Try a section with clearer music.", "sample_start": round(start_at, 1)})
-        images = track.get("images") or {}
-        album = ""
-        for section in track.get("sections") or []:
-            metadata = section.get("metadata", []) if isinstance(section, dict) else []
-            for item in metadata:
-                if str(item.get("title", "")).lower() == "album":
-                    album = str(item.get("text", "")).strip()
-                    if album:
-                        break
-            if album:
-                break
-        share = track.get("share") or {}
-        return jsonify({"ok": True, "matched": True, "title": str(track.get("title", ""))[:200], "artist": str(track.get("subtitle", ""))[:200], "album": album[:200], "cover": str(images.get("coverart") or images.get("coverarthq") or "")[:1000], "url": str(track.get("url") or share.get("href") or "")[:1000], "sample_start": round(start_at, 1)})
+        def _track_value(name, fallback=""):
+            if isinstance(track, dict):
+                return track.get(name, fallback)
+            return getattr(track, name, fallback)
+        title = str(_track_value("title", "") or "")
+        artist = str(_track_value("subtitle", "") or "")
+        if not (title or artist):
+            return jsonify({"ok": True, "matched": False, "message": "No confident song match was found. Try a section with clearer music.", "sample_start": round(start_at, 1)})
+        album = str(_track_value("album", "") or "")
+        cover = str(_track_value("photo_url", "") or "")
+        song_url = str(_track_value("shazam_url", "") or _track_value("url", "") or "")
+        return jsonify({"ok": True, "matched": True, "title": title[:200], "artist": artist[:200], "album": album[:200], "cover": cover[:1000], "url": song_url[:1000], "sample_start": round(start_at, 1)})
     finally:
         if sample_path:
             try:
