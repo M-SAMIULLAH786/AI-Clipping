@@ -687,7 +687,7 @@ with tab2:
                 original_volume=st.slider("Original video volume (%)",0,200,100,5,key="quick_original_only_volume")/100
             st.caption("Longer audio is trimmed automatically; shorter audio can loop or end naturally. The edited video duration follows the trim and speed settings.")
             audio_ready=(not add_audio or (replacement_music is not None if audio_source=="Upload from my PC" else bool(audio_url.strip())))
-            if st.button("Render edit",disabled=end<=start or not rights_ok or not audio_ready):
+            if st.button("Render edit",disabled=end<=start or not rights_ok or not audio_ready or (dual_enable and dual_video is None)):
                 try:
                     w,h={"9:16":(1080,1920),"1:1":(1080,1080),"4:5":(1080,1350),"16:9":(1920,1080)}[ratio]
                     vf=[f"setpts=PTS/{speed}",f"scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h}"]
