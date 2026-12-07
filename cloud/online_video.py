@@ -111,7 +111,8 @@ def normalize_share_url(url: str) -> str:
     return url
 
 
-def _validate_public_url(url: str, resolver=socket.getaddrinfo) -> str:
+def _validate_public_url(url: str, resolver=None) -> str:
+    resolver = resolver or socket.getaddrinfo
     parsed = urlparse(url)
     if parsed.scheme not in ("http", "https") or not parsed.hostname:
         raise UnsupportedUrl("Enter a valid public http:// or https:// URL.")
@@ -200,7 +201,10 @@ def _download_response(response, destination: Path, max_bytes=MAX_BYTES) -> Path
 def _drive_confirm_download(url: str, work: Path, session):
     response = _safe_get(session, url)
     if _is_video_response(response):
-        return _download_response(response, work / "online_drive_video.mp4")
+        try:
+            return _download_response(response, work / "online_drive_video.mp4")
+        finally:
+            response.close()
     content_type = (response.headers.get("Content-Type") or "").lower()
     body = response.text[:200000] if "text/html" in content_type else ""
     response.close()
