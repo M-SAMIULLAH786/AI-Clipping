@@ -2960,9 +2960,10 @@ def identify_music():
     if not candidates:
         return jsonify({"ok": False, "error": "The original source video could not be found."}), 404
     source = candidates[0]
-    ffmpeg = _ffmpeg_path()
-    if not ffmpeg:
-        return jsonify({"ok": False, "error": "FFmpeg is required for music recognition."}), 503
+    try:
+        ffmpeg = _ffmpeg_path()
+    except RuntimeError:
+        return jsonify({"ok": False, "error": "FFmpeg is required for music recognition. Install it and restart Clipify AI."}), 503
     duration = _media_duration_seconds(str(source)) or 0
     if duration <= 0:
         return jsonify({"ok": False, "error": "Could not read the source video's duration."}), 422
