@@ -4155,3 +4155,39 @@ function initBetaTestingSection() {
     });
   }
 }
+
+
+;(() => {
+  const button = document.getElementById('identifyMusicBtn');
+  const status = document.getElementById('musicRecognitionStatus');
+  const result = document.getElementById('musicRecognitionResult');
+  if (!button || !status || !result) return;
+  button.addEventListener('click', async () => {
+    const jobId = state && state.jobId;
+    if (!jobId) { status.textContent = 'Load or import a source video first.'; return; }
+    button.disabled = true;
+    button.textContent = '◌ Listening…';
+    result.hidden = true;
+    status.textContent = 'Extracting audio and searching for a song match…';
+    try {
+      const response = await fetch('/api/music/identify', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({job_id:jobId})});
+      const data = await response.json();
+      if (!response.ok || !data.ok) throw new Error(data.error || 'Music recognition failed.');
+      if (!data.matched) { status.textContent = data.message || 'No confident song match was found.'; return; }
+      document.getElementById('musicRecognitionTitle').textContent = data.title || 'Unknown title';
+      document.getElementById('musicRecognitionArtist').textContent = data.artist || 'Unknown artist';
+      document.getElementById('musicRecognitionAlbum').textContent = data.album ? 'Album · ' + data.album : 'Album information unavailable';
+      const cover = document.getElementById('musicRecognitionCover');
+      if (data.cover) { cover.src = data.cover; cover.hidden = false; } else { cover.removeAttribute('src'); cover.hidden = true; }
+      const link = document.getElementById('musicRecognitionLink');
+      if (data.url && /^https:\/\//i.test(data.url)) { link.href = data.url; link.hidden = false; } else { link.hidden = true; link.removeAttribute('href'); }
+      result.hidden = false;
+      status.textContent = 'Song match found · audio sample at ' + data.sample_start + 's';
+    } catch (error) {
+      status.textContent = error.message || 'Could not identify music in this video.';
+    } finally {
+      button.disabled = false;
+      button.textContent = '♫ Identify Music';
+    }
+  });
+})();
