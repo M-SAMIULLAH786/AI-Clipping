@@ -2,3 +2,4 @@ streamlit>=1.40,<2
 groq>=0.11,<1
 requests>=2.31,<3
 edge-tts>=7.4,<8
+yt-dlp>=2025.1.15
