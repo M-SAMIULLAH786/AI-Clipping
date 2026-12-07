@@ -137,3 +137,69 @@ def test_streaming_download_writes_video(tmp_path):
     target = ov._download_response(response, tmp_path / "video.mp4")
     assert target.exists()
     assert target.stat().st_size == len(payload)
+
+
+def test_download_uses_mocked_requests_for_direct_video(tmp_path, monkeypatch):
+    monkeypatch.setattr(ov.socket, "getaddrinfo", _resolver_for)
+    payload = b"v" * (ov.MIN_MEDIA_BYTES + 5)
+    response = FakeResponse(
+        headers={"Content-Type": "video/mp4", "Content-Length": str(len(payload))},
+        chunks=[payload],
+    )
+    session = FakeSession([response])
+    result, info = ov.download_online_video(
+        "https://cdn.example.com/clip.mp4", tmp_path, session=session
+    )
+    assert result.exists()
+    assert result.stat().st_size == len(payload)
+    assert info["source_type"] == "direct_file"
+    assert session.urls[0][1]["allow_redirects"] is False
+    assert response.closed
+
+
+def test_youtube_uses_mocked_ytdlp_with_clean_single_video_url(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    import subprocess
+
+    monkeypatch.setattr(ov.socket, "getaddrinfo", _resolver_for)
+    html = FakeResponse(headers={"Content-Type": "text/html"}, text="<html>video page</html>")
+    session = FakeSession([html])
+    captured = {}
+
+    class FakeYoutubeDL:
+        def __init__(self, options):
+            captured["options"] = options
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def extract_info(self, url, download=True):
+            captured["url"] = url
+            target = Path(captured["options"]["outtmpl"].replace("%(ext)s", "mp4"))
+            target.write_bytes(b"v" * (ov.MIN_MEDIA_BYTES + 10))
+            return {"title": "test", "duration": 10}
+
+    fake_ytdlp = SimpleNamespace(
+        YoutubeDL=FakeYoutubeDL,
+        utils=SimpleNamespace(
+            match_filter_func=lambda _expr: lambda _info, _incomplete: None,
+            DownloadError=RuntimeError,
+        ),
+    )
+    monkeypatch.setattr(
+        subprocess, "run",
+        lambda *args, **kwargs: SimpleNamespace(returncode=0, stdout="10.0", stderr=""),
+    )
+    result, info = ov.download_online_video(
+        "https://www.youtube.com/watch?v=abc123&list=playlist&start_radio=1&index=2&t=42",
+        tmp_path, session=session, ytdlp_module=fake_ytdlp,
+    )
+    assert result.exists()
+    assert captured["url"] == "https://www.youtube.com/watch?v=abc123&t=42"
+    assert captured["options"]["noplaylist"] is True
+    assert "cookiefile" not in captured["options"]
+    assert info["title"] == "test"
+    assert html.closed
