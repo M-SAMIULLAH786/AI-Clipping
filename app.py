@@ -2973,7 +2973,7 @@ def identify_music():
     try:
         with tempfile.NamedTemporaryFile(prefix="clipify-music-", suffix=".mp3", delete=False) as temp:
             sample_path = Path(temp.name)
-        command = [str(ffmpeg), "-hide_banner", "-loglevel", "error", "-y", "-ss", f"{start_at:.2f}", "-i", str(source), "-t", "15", "-vn", "-ac", "1", "-ar", "44100", "-b:a", "128k", str(sample_path)]
+        command = [str(ffmpeg), "-hide_banner", "-loglevel", "error", "-y", "-ss", f"{start_at:.2f}", "-i", str(source), "-t", "12", "-vn", "-ac", "1", "-ar", "44100", "-b:a", "128k", str(sample_path)]
         extracted = subprocess.run(command, capture_output=True, text=True, timeout=90)
         if extracted.returncode != 0 or not sample_path.is_file() or sample_path.stat().st_size < 2048:
             return jsonify({"ok": False, "error": "Could not extract a clear audio sample. Check that the video contains audible sound."}), 422
