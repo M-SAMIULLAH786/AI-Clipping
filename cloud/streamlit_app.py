@@ -1592,7 +1592,7 @@ with tab4:
 | Background music and copyright controls | Independent mute/add checkboxes, PC upload or direct HTTPS audio, volume mixer, automatic trim/loop and fade-out; no copyright-clearance guarantee |
 | Kokoro narration | Not included in free cloud build |
 | OBS/RTMP live clipping | Not supported on Streamlit Community Cloud |
-| YouTube/Twitch/Kick imports, Clippy and upscaler | Not included |
+| YouTube URL workflow | Public link preview and metadata; authorized source-file import for AI clipping. Arbitrary YouTube media downloading is not provided by the official API. |
 """)
     st.info("Original Flask and desktop files are unchanged. The cloud editor now reuses the repository ASS caption engine and adds a lightweight sequential timeline. Heavy local/GPU pipelines remain excluded.")
     st.warning("Brightness, contrast, saturation, cropping and text styling are creative edits, not copyright protection or a way to bypass detection. Editing or adding hashtags does not grant copyright permission. Use content and music you own or are licensed to use. Repository license: CC BY-NC 4.0.")
