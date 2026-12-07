@@ -52,18 +52,23 @@ def download_online_video(url,work):
         import yt_dlp
     except ImportError:
         raise RuntimeError("Online URL support is not installed yet. Retry after the app rebuilds.")
-    options={"format":"best[ext=mp4]/best","outtmpl":str(work/"online_source.%(ext)s"),
-        "noplaylist":True,"quiet":True,"no_warnings":True,"merge_output_format":"mp4",
-        "restrictfilenames":True,"socket_timeout":25,"retries":2,"fragment_retries":2,
+    options={"outtmpl":str(work/"online_source.%(ext)s"),
+        "noplaylist":True,"quiet":True,"no_warnings":False,"merge_output_format":"mp4",
+        "restrictfilenames":True,"socket_timeout":30,"retries":3,"fragment_retries":3,
         "max_filesize":1024*1024*1024,
-        "match_filter":yt_dlp.utils.match_filter_func("duration <= 1800")}
+        "match_filter":yt_dlp.utils.match_filter_func("duration <= 1800"),
+        "extractor_args":{"youtube":{"player_client":["default"]}},
+        "remote_components":{"ejs:github"}}
     try:
         with yt_dlp.YoutubeDL(options) as ydl:
             info=ydl.extract_info(url,download=True)
         if info.get("_type")=="playlist": raise RuntimeError("Playlists are not supported. Paste one video link.")
         if info.get("duration") and info["duration"]>1800: raise RuntimeError("Online videos must be 30 minutes or shorter.")
     except Exception as exc:
-        raise RuntimeError("Could not fetch this video. It may be private, restricted, unsupported, or blocked by the platform. "+str(exc)[-500:])
+        details=str(exc)
+        if "Requested format is not available" in details or "No video formats found" in details:
+            raise RuntimeError("This platform did not expose a downloadable video stream to the cloud downloader. Try a direct public video link or another supported source. "+details[-350:])
+        raise RuntimeError("Could not fetch this video. It may be private, restricted, unsupported, or blocked by the platform. "+details[-500:])
     candidates=[p for p in work.glob("online_source.*") if p.is_file() and p.suffix.lower() in (".mp4",".mkv",".webm",".mov",".m4v")]
     if not candidates: raise RuntimeError("The platform did not provide a supported video file.")
     video=max(candidates,key=lambda p:p.stat().st_size)
