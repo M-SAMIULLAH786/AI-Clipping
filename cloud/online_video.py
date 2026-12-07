@@ -151,7 +151,9 @@ def _safe_get(session, url: str, *, stream=True, timeout=(10, 25), max_redirects
         if response.status_code >= 400:
             status = response.status_code
             response.close()
-            if status in (401, 403, 404):
+            if status == 403:
+                raise PlatformBlocked("This platform is blocking downloads from the hosted cloud server. Upload the video file instead, or use Clipify desktop from your own internet connection.")
+            if status in (401, 404):
                 raise PrivateOrRestricted("This share link is not public or the platform denied access. Check sharing permissions, or upload the video file instead.")
             if status == 429:
                 raise NetworkError("The file host is temporarily rate-limiting downloads. Try again later.")
