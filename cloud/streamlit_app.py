@@ -558,6 +558,7 @@ with tab2:
             if dual_enable:
                 dual_video=st.file_uploader("Upload second video (e.g. Subway Surfers gameplay)",type=["mp4","mov","mkv","webm","avi","m4v"],key="quick_dual_video")
                 dual_layout=st.selectbox("Split layout",["Top / Bottom","Side by Side"],help="Top / Bottom is ideal for vertical gameplay shorts.")
+                second_fit=st.selectbox("Second video framing",["Fit full video (no cropping)","Fill split area (crop edges)"],index=0,help="Fit full video automatically adjusts its size to show the complete frame, including faces and bodies. Fill enlarges and crops to cover the panel.")
                 mute_second_audio=st.checkbox("Mute second video's audio",value=True,key="quick_dual_mute_audio")
                 if not mute_second_audio:
                     second_audio_volume=st.slider("Second video audio volume (%)",0,200,70,5,key="quick_dual_audio_volume")/100
@@ -806,7 +807,11 @@ with tab2:
                     if dual_active:
                         region_w,region_h=(w,h//2) if dual_layout=="Top / Bottom" else (w//2,h)
                         main_filters=[vf[0],f"scale={region_w}:{region_h}:force_original_aspect_ratio=increase,crop={region_w}:{region_h}","fps=30","setsar=1"]
-                        second_filters=[f"setpts=PTS-STARTPTS","scale="+str(region_w)+":"+str(region_h)+":force_original_aspect_ratio=increase,crop="+str(region_w)+":"+str(region_h),"fps=30","setsar=1"]
+                        if second_fit=="Fit full video (no cropping)":
+                            second_scale=f"scale={region_w}:{region_h}:force_original_aspect_ratio=decrease,pad={region_w}:{region_h}:(ow-iw)/2:(oh-ih)/2:color=black"
+                        else:
+                            second_scale=f"scale={region_w}:{region_h}:force_original_aspect_ratio=increase,crop={region_w}:{region_h}"
+                        second_filters=["setpts=PTS-STARTPTS",second_scale,"fps=30","setsar=1"]
                         if second_subtitles:
                             with st.spinner("Generating subtitles for the second video..."):
                                 second_segments=transcribe(client,second_path,work,second_subtitle_language)
