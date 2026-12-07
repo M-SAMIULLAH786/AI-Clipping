@@ -833,7 +833,7 @@ with tab2:
                         if smart_subject_framing:
                             tracked_path=work/"second_video_smart_framed.mp4"
                             with st.spinner("Tracking faces and reframing the second video..."):
-                                smart_reframe_video(second_path,tracked_path,region_w if "region_w" in locals() else (w//2 if dual_layout=="Side by Side" else w),region_h if "region_h" in locals() else (h if dual_layout=="Side by Side" else h//2),output_seconds)
+                                smart_reframe_video(second_path,tracked_path,(w//2 if dual_layout=="Side by Side" else w),(h if dual_layout=="Side by Side" else h//2),output_seconds)
                             second_path=tracked_path
                         args+=["-stream_loop","-1","-i",str(second_path)]
                     music_input_index=2 if dual_active else 1
