@@ -65,12 +65,12 @@ def classify_url(url: str) -> str:
     parsed = urlparse((url or "").strip())
     host = (parsed.hostname or "").lower().rstrip(".")
     path = parsed.path.lower()
-    if path.endswith(tuple(MEDIA_SUFFIXES)):
-        return "direct_file"
     if _host_in(host, ("drive.google.com", "docs.google.com")):
         return "google_drive"
     if _host_in(host, ("dropbox.com", "dropboxusercontent.com")):
         return "dropbox"
+    if path.endswith(tuple(MEDIA_SUFFIXES)):
+        return "direct_file"
     if _host_in(host, ("1drv.ms", "onedrive.live.com", "sharepoint.com")):
         return "onedrive"
     if _host_in(host, ("youtube.com", "youtu.be", "youtube-nocookie.com")):
