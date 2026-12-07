@@ -12,6 +12,7 @@ import streamlit as st
 import edge_tts
 from groq import Groq
 from live.caption_styler import CaptionStyler, ffmpeg_ass_filter
+from online_video import (download_online_video, classify_url, PlatformBlocked, OnlineVideoError)
 
 st.set_page_config(page_title="Clipify AI Cloud Studio",page_icon="🎬",layout="wide")
 st.title("🎬 Clipify AI — Cloud Studio")
@@ -466,6 +467,37 @@ except Exception:
     st.error("Add GROQ_API_KEY in Streamlit Settings → Secrets."); st.code('GROQ_API_KEY = "gsk_your_key_here"'); st.stop()
 client=Groq(api_key=api)
 tab1,tab2,tab_smartcut,tab_transcript,tab_enhancer,tab_background,tab_trailer,tab_director,tab3,tab5,tab4=st.tabs(["Create Clips","Quick Editor","AI Smart Cut","Add Transcript","Video Enhancer","AI Background Studio","AI Trailer Studio","AI Director + Creator DNA","Hashtag Studio","Timeline Editor","Feature Map"])
+def process_create_clips(video,work,ratio,burn,client):
+    total=dur(video)
+    if total>1800:
+        raise TooLong("Online videos must be 30 minutes or shorter.")
+    segs=transcribe(client,video,work)
+    if not segs:
+        raise RuntimeError("No speech detected.")
+    st.session_state["transcript"]=" ".join(x["text"] for x in segs)
+    clips,analysis,ranking_mode=rank(segs,total,client)
+    st.session_state["last_analysis"]=analysis
+    st.session_state["last_clips"]=clips
+    st.caption(f"Ranking engine: {ranking_mode}. Scores are editorial estimates, not guaranteed virality.")
+    if analysis.get("summary"):
+        with st.expander("AI content analysis",expanded=True):
+            st.write(analysis["summary"])
+            st.write("**Topics:**",", ".join(analysis.get("topics",[])))
+            st.write("**Likely audience:**",analysis.get("audience","General audience"))
+            for tip in analysis.get("recommendations",[]): st.write("•",tip)
+    for i,x in enumerate(clips,1):
+        out=work/f"clip_{i}.mp4"
+        render(video,x,segs,out,work,ratio,burn)
+        data=out.read_bytes()
+        st.subheader(f"Clip {i} · {x['start']}s–{x['end']}s · Score {x.get('ai_score',0)}/100")
+        st.markdown(f"**{x.get('title','Suggested highlight')}** · {x.get('category','General')}")
+        if x.get("hook"): st.write("**Suggested opening hook:**",x["hook"])
+        if x.get("reason"): st.write("**Why selected:**",x["reason"])
+        if x.get("weakness"): st.caption("Review note: "+x["weakness"])
+        st.video(data)
+        st.download_button(f"Download clip {i}",data,file_name=f"clipify_{i}.mp4",mime="video/mp4",key=f"dl_{i}")
+    st.success(f"Created {len(clips)} clips.")
+
 with tab1:
     ratio=st.selectbox("Output ratio",["9:16","1:1","4:5","16:9"])
     burn=st.checkbox("Burn subtitles",True)
@@ -477,7 +509,27 @@ with tab1:
         if upload: st.video(upload)
     else:
         video_url=st.text_input("Paste public video URL",placeholder="https://www.youtube.com/watch?v=...",key="create_clips_video_url")
-        st.caption("Public single-video links only. Private, login-only, age-restricted or DRM-protected videos may not be accessible. No account cookies are used.")
+        st.caption("Public links only. We never request or store platform passwords, cookies or login tokens.")
+        st.caption("Only clip videos you own or have permission to use.")
+        with st.expander("Which links work best?"):
+            st.markdown("- **Most reliable:** direct .mp4, .mov, .webm or .mkv links")
+            st.markdown("- **Usually supported:** public Google Drive and Dropbox share links")
+            st.markdown("- **May be blocked by cloud servers:** YouTube, TikTok and Instagram")
+            st.markdown("- **Uploads always work best:** upload a video file if a platform blocks the cloud server")
+            st.markdown("- **Desktop app:** downloads from your own internet connection; [Open the desktop release page](https://github.com/sherlock-dev-ai/Clipify-AI-Video-Clipper-FREE/releases)")
+    if st.session_state.get("create_clips_platform_blocked") and source_mode=="Online video URL":
+        st.warning("This platform is blocking downloads from the hosted cloud server. **Next step:** upload the video file below, or open the desktop app from your own internet connection. Your URL is still in the box above.")
+        fallback_upload=st.file_uploader("Upload the video file instead",type=["mp4","mov","mkv","webm","avi","m4v"],key="create_clips_blocked_fallback_upload")
+        if fallback_upload and st.button("Create clips from uploaded video",key="create_clips_fallback_run",type="primary"):
+            try:
+                with tempfile.TemporaryDirectory() as td:
+                    work=Path(td)
+                    video=work/Path(fallback_upload.name).name
+                    video.write_bytes(fallback_upload.getvalue())
+                    process_create_clips(video,work,ratio,burn,client)
+                st.session_state["create_clips_platform_blocked"]=False
+            except Exception as e:
+                st.error(f"Processing failed: {e}")
     source_ready=(upload is not None) if source_mode=="Upload video" else bool(video_url.strip())
     if st.button("Find highlights and create clips",type="primary",disabled=not source_ready):
         try:
@@ -490,32 +542,16 @@ with tab1:
                     with st.spinner("Fetching your online video..."):
                         video,online_info=download_online_video(video_url,work)
                     st.success("Video fetched: "+str(online_info.get("title") or video.name))
-                total=dur(video)
-                if total>1800: st.error("Free cloud limit: 30-minute videos."); st.stop()
-                segs=transcribe(client,video,work)
-                if not segs: st.error("No speech detected."); st.stop()
-                st.session_state["transcript"]=" ".join(x["text"] for x in segs)
-                clips,analysis,ranking_mode=rank(segs,total,client)
-                st.session_state["last_analysis"]=analysis
-                st.session_state["last_clips"]=clips
-                st.caption(f"Ranking engine: {ranking_mode}. Scores are editorial estimates, not guaranteed virality.")
-                if analysis.get("summary"):
-                    with st.expander("AI content analysis",expanded=True):
-                        st.write(analysis["summary"])
-                        st.write("**Topics:**",", ".join(analysis.get("topics",[])))
-                        st.write("**Likely audience:**",analysis.get("audience","General audience"))
-                        for tip in analysis.get("recommendations",[]): st.write("•",tip)
-                for i,x in enumerate(clips,1):
-                    out=work/f"clip_{i}.mp4"; render(video,x,segs,out,work,ratio,burn); data=out.read_bytes()
-                    st.subheader(f"Clip {i} · {x['start']}s–{x['end']}s · Score {x.get('ai_score',0)}/100")
-                    st.markdown(f"**{x.get('title','Suggested highlight')}** · {x.get('category','General')}")
-                    if x.get("hook"): st.write("**Suggested opening hook:**",x["hook"])
-                    if x.get("reason"): st.write("**Why selected:**",x["reason"])
-                    if x.get("weakness"): st.caption("Review note: "+x["weakness"])
-                    st.video(data)
-                    st.download_button(f"Download clip {i}",data,file_name=f"clipify_{i}.mp4",mime="video/mp4",key=f"dl_{i}")
-                st.success(f"Created {len(clips)} clips.")
-        except Exception as e: st.error(f"Processing failed: {e}")
+                    st.session_state["create_clips_platform_blocked"]=False
+                process_create_clips(video,work,ratio,burn,client)
+        except PlatformBlocked as e:
+            st.session_state["create_clips_platform_blocked"]=True
+            st.warning(str(e)+" Upload the video file below, or use the desktop app from your own internet connection.")
+            fallback_upload=st.file_uploader("Upload the video file instead",type=["mp4","mov","mkv","webm","avi","m4v"],key="create_clips_blocked_fallback_upload")
+        except OnlineVideoError as e:
+            st.error(str(e))
+        except Exception as e:
+            st.error(f"Processing failed: {e}")
 with tab2:
     st.caption("Quick editor with a simple timed-text list, persistent channel branding and audio-rights controls.")
     source=st.file_uploader("Choose clip",type=["mp4","mov","mkv","webm"],key="edit")
