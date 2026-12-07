@@ -33,6 +33,42 @@ def dur(p):
     r=subprocess.run(["ffprobe","-v","error","-show_entries","format=duration","-of","default=noprint_wrappers=1:nokey=1",str(p)],capture_output=True,text=True)
     if r.returncode: raise RuntimeError("Invalid video.")
     return float(r.stdout.strip())
+
+def identify_music(video, work):
+    """Extract a short audio sample and identify its song with Shazam."""
+    import asyncio
+    total=dur(video)
+    if total<=0:
+        raise RuntimeError("Could not read the video's duration.")
+    start_at=max(0.0,min(max(0.0,total-12.0),total*0.25))
+    sample=work/"music_sample.mp3"
+    ff(["-ss",f"{start_at:.2f}","-i",str(video),"-t","12","-vn","-ac","1","-ar","44100","-b:a","128k",str(sample)])
+    if not sample.is_file() or sample.stat().st_size<2048:
+        raise RuntimeError("Could not extract audio. Make sure the video contains audible sound.")
+    try:
+        from shazamio import Shazam
+    except ImportError as exc:
+        raise RuntimeError("Music recognition is not installed yet. Wait for the app to finish rebuilding.") from exc
+    async def recognize():
+        async with Shazam() as shazam:
+            return await shazam.recognize(str(sample))
+    try:
+        result=asyncio.run(asyncio.wait_for(recognize(),timeout=45))
+    except Exception as exc:
+        raise RuntimeError("The music recognition service is temporarily unavailable. Please try again.") from exc
+    track=result.get("track") if isinstance(result,dict) else getattr(result,"track",None)
+    if not track:
+        return {"matched":False,"sample_start":round(start_at,1)}
+    def value(key,default=""):
+        return track.get(key,default) if isinstance(track,dict) else getattr(track,key,default)
+    title=str(value("title","") or "")
+    artist=str(value("subtitle","") or "")
+    if not (title or artist):
+        return {"matched":False,"sample_start":round(start_at,1)}
+    return {"matched":True,"title":title,"artist":artist,"album":str(value("album","") or ""),
+            "cover":str(value("photo_url","") or ""),"url":str(value("shazam_url","") or value("url","") or ""),
+            "sample_start":round(start_at,1)}
+
 def detect_silence(video,threshold_db=-35,min_silence=0.7):
     """Return silence intervals from FFmpeg silencedetect."""
     exe=shutil.which("ffmpeg")
@@ -450,6 +486,37 @@ with tab1:
             st.markdown("- **YouTube:** preview the link, then import your authorized original video file")
             st.markdown("- **Other platforms:** availability depends on their download permissions and cloud access")
     source_ready=(upload is not None) if source_mode=="Upload video" else ((youtube_import is not None) if youtube_url_mode else bool(video_url.strip()))
+    st.markdown("### 🎵 Music Recognition")
+    st.caption("Identify a song heard in your source video. Clipify analyses a 12-second audio sample; clear music gives the best results.")
+    music_file=upload if source_mode=="Upload video" else (youtube_import if youtube_url_mode else None)
+    can_identify=music_file is not None or (source_mode=="Online video URL" and not youtube_url_mode and bool(video_url.strip()))
+    if st.button("♫ Identify Music",key="create_clips_identify_music",disabled=not can_identify):
+        try:
+            with st.spinner("Listening to a short sample and identifying the music..."):
+                with tempfile.TemporaryDirectory() as music_td:
+                    music_work=Path(music_td)
+                    if music_file is not None:
+                        music_video=music_work/Path(music_file.name).name
+                        music_video.write_bytes(music_file.getvalue())
+                    else:
+                        music_video,_=download_online_video(video_url,music_work)
+                    match=identify_music(music_video,music_work)
+            if not match["matched"]:
+                st.warning("No confident song match found. Try a section with clearer music.")
+            else:
+                st.success("Song identified!")
+                left,right=st.columns([1,3])
+                with left:
+                    if match.get("cover"):
+                        st.image(match["cover"],use_container_width=True)
+                with right:
+                    st.subheader(match["title"])
+                    st.write("**Artist:** "+(match.get("artist") or "Unknown"))
+                    if match.get("album"): st.write("**Album:** "+match["album"])
+                    if match.get("url"): st.markdown("[Open song on Shazam]("+match["url"]+")")
+                st.caption(f"Audio sample taken around {match['sample_start']} seconds into the video.")
+        except Exception as exc:
+            st.error("Music recognition failed: "+str(exc))
     if st.button("Find highlights and create clips",type="primary",disabled=not source_ready):
         try:
             with tempfile.TemporaryDirectory() as td:
