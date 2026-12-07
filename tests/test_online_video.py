@@ -106,6 +106,7 @@ def test_redirect_to_private_ip_is_rejected(monkeypatch):
 @pytest.mark.parametrize(("sample", "exception"), [
     ("HTTP Error 403: Forbidden", ov.PlatformBlocked),
     ("The downloaded file is empty", ov.PlatformBlocked),
+    ("Video unavailable. This video is not available", ov.PlatformBlocked),
     ("Please sign in to confirm your age", ov.PlatformBlocked),
     ("Private video", ov.PrivateOrRestricted),
     ("Video is longer than 30 minutes", ov.TooLong),
