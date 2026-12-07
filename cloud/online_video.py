@@ -244,6 +244,23 @@ def _download_direct(url: str, work: Path, session, *, drive=False):
         response.close()
 
 
+def _verify_media_file(video: Path) -> Path:
+    import subprocess
+    probe = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", str(video)], capture_output=True, text=True, timeout=20)
+    if probe.returncode or not probe.stdout.strip():
+        video.unlink(missing_ok=True)
+        raise UnsupportedUrl("The downloaded file is not a valid playable video.")
+    try:
+        duration = float(probe.stdout.strip())
+    except ValueError as exc:
+        video.unlink(missing_ok=True)
+        raise UnsupportedUrl("The downloaded file has invalid video metadata.") from exc
+    if duration > MAX_SECONDS:
+        video.unlink(missing_ok=True)
+        raise TooLong("Online videos must be 30 minutes or shorter.")
+    return video
+
+
 def map_ytdlp_error(message: str):
     text = (message or "").lower()
     if any(x in text for x in ("http error 403", "403 forbidden", "forbidden", "empty file",
@@ -276,17 +293,17 @@ def download_online_video(url: str, work: Path, *, session=None, ytdlp_module=No
     normalized_kind = classify_url(normalized)
     try:
         if normalized_kind == "direct_file":
-            return _download_direct(normalized, Path(work), session), {"title": Path(urlparse(normalized).path).name, "source_type": "direct_file"}
+            return _verify_media_file(_download_direct(normalized, Path(work), session)), {"title": Path(urlparse(normalized).path).name, "source_type": "direct_file"}
         if normalized_kind == "google_drive":
             drive_url = normalize_share_url(normalized)
-            return _download_direct(drive_url, Path(work), session, drive=True), {"title": "Google Drive video", "source_type": "google_drive"}
+            return _verify_media_file(_download_direct(drive_url, Path(work), session, drive=True)), {"title": "Google Drive video", "source_type": "google_drive"}
         if normalized_kind == "dropbox":
             direct = normalize_share_url(normalized)
-            return _download_direct(direct, Path(work), session), {"title": "Dropbox video", "source_type": "dropbox"}
+            return _verify_media_file(_download_direct(direct, Path(work), session)), {"title": "Dropbox video", "source_type": "dropbox"}
         if normalized_kind in ("youtube", "social", "twitch_kick", "other_platform", "onedrive"):
             # First give direct media responses a chance; HTML pages fall through.
             try:
-                direct = _download_direct(url, Path(work), session)
+                direct = _verify_media_file(_download_direct(url, Path(work), session))
                 logger.info("online_video host=%s type=%s attempt=1 outcome=success failure_class=none", host, kind)
                 return direct, {"title": Path(urlparse(url).path).name or "Online video", "source_type": kind}
             except UnsupportedUrl:
