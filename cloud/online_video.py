@@ -117,6 +117,8 @@ def _validate_public_url(url: str, resolver=None) -> str:
     if parsed.scheme not in ("http", "https") or not parsed.hostname:
         raise UnsupportedUrl("Enter a valid public http:// or https:// URL.")
     host = parsed.hostname.lower().rstrip(".")
+    if parsed.username or parsed.password:
+        raise UnsupportedUrl("URLs containing embedded credentials are not supported.")
     if host == "localhost" or host.endswith((".local", ".internal")):
         raise UnsupportedUrl("Local and private network URLs are not supported.")
     try:
@@ -257,7 +259,7 @@ def map_ytdlp_error(message: str):
         return TooLarge("Video exceeds the 1 GB cloud download limit.")
     if any(x in text for x in ("unsupported url", "not a valid url", "no suitable extractor")):
         return UnsupportedUrl("This video link is not supported. Try a direct video file, public Drive/Dropbox link, or upload the file.")
-    if any(x in text for x in ("timed out", "connection reset", "name or service not known", "temporary failure", "network is unreachable")):
+    if "90-second cloud time limit" in text or any(x in text for x in ("timed out", "connection reset", "name or service not known", "temporary failure", "network is unreachable")):
         return NetworkError("The video host could not be reached. Check the link and try again.")
     return Unknown("Could not download this video. It may be unsupported or the platform may restrict cloud downloads. Upload the video file instead.")
 
