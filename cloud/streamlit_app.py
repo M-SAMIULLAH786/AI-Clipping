@@ -546,6 +546,37 @@ with tab2:
         with tempfile.TemporaryDirectory() as td:
             work=Path(td); video=work/Path(source.name).name; video.write_bytes(source.getvalue()); total=dur(video)
             st.video(source)
+            st.markdown("### 🎮 Dual Video / Split Screen")
+            dual_enable=st.checkbox("Add a second video (split-screen)",value=False,key="quick_dual_enable")
+            dual_video=None
+            dual_layout="Top / Bottom"
+            mute_second_audio=True
+            second_subtitles=False
+            second_subtitle_language="Auto detect"
+            second_overlay_items=[]
+            if dual_enable:
+                dual_video=st.file_uploader("Upload second video (e.g. Subway Surfers gameplay)",type=["mp4","mov","mkv","webm","avi","m4v"],key="quick_dual_video")
+                dual_layout=st.selectbox("Split layout",["Top / Bottom","Side by Side"],help="Top / Bottom is ideal for vertical gameplay shorts.")
+                mute_second_audio=st.checkbox("Mute second video's audio",value=True,key="quick_dual_mute_audio")
+                second_subtitles=st.checkbox("Generate subtitles for second video",value=False,key="quick_dual_subtitles")
+                if second_subtitles:
+                    second_subtitle_language=st.selectbox("Second video subtitle language",["Auto detect","English","Urdu","Hindi","Arabic","Spanish","French"],key="quick_dual_subtitle_language")
+                st.markdown("**Timed text on second video**")
+                second_overlay_count=st.number_input("How many second-video text messages?",0,8,0,1,key="quick_dual_overlay_count")
+                for si in range(int(second_overlay_count)):
+                    with st.expander(f"Second video message {si+1}",expanded=True):
+                        ca,cb=st.columns(2)
+                        sa=ca.number_input("Show from (sec)",min_value=0.0,value=float(si*5),step=0.5,key=f"quick_dual_ov_a_{si}")
+                        sb=cb.number_input("Hide at (sec)",min_value=0.1,value=float(si*5+5),step=0.5,key=f"quick_dual_ov_b_{si}")
+                        sm=st.text_input("Text to show",key=f"quick_dual_ov_text_{si}")
+                        sc=st.color_picker("Text colour","#FFFFFF",key=f"quick_dual_ov_color_{si}")
+                        ss=st.slider("Text size",14,72,30,key=f"quick_dual_ov_size_{si}")
+                        if sm.strip():
+                            second_overlay_items.append({"start":sa,"end":sb,"text":sm.strip(),"color":sc,"size":ss})
+                if dual_video:
+                    st.video(dual_video)
+                else:
+                    st.info("Upload a second video to enable split-screen export.")
             st.markdown("### Single-clip manual editor")
             start=st.number_input("Start seconds",0.0,float(max(0,total-.2)),0.0)
             end=st.number_input("End seconds",.2,float(total),float(total))
@@ -720,6 +751,13 @@ with tab2:
                     out=work/"edited.mp4"
                     output_seconds=(end-start)/speed
                     args=["-ss",str(start),"-t",str(end-start),"-i",str(video)]
+                    dual_active=bool(dual_enable and dual_video is not None)
+                    second_path=None
+                    if dual_active:
+                        second_path=work/("second_video"+Path(dual_video.name).suffix.lower())
+                        second_path.write_bytes(dual_video.getvalue())
+                        args+=["-stream_loop","-1","-i",str(second_path)]
+                    music_input_index=2 if dual_active else 1
                     if add_audio:
                         if audio_source=="Upload from my PC":
                             music_path=work/("replacement_audio"+Path(replacement_music.name).suffix)
@@ -762,7 +800,36 @@ with tab2:
                         if loop_music: args+=["-stream_loop","-1"]
                         args+=["-i",str(music_path)]
                     args+=["-filter_complex"]
-                    filters=["[0:v]"+",".join(vf)+",format=yuv420p[v]"]
+                    if dual_active:
+                        region_w,region_h=(w,h//2) if dual_layout=="Top / Bottom" else (w//2,h)
+                        main_filters=[vf[0],f"scale={region_w}:{region_h}:force_original_aspect_ratio=increase,crop={region_w}:{region_h}"]
+                        second_filters=[f"setpts=PTS-STARTPTS","scale="+str(region_w)+":"+str(region_h)+":force_original_aspect_ratio=increase,crop="+str(region_w)+":"+str(region_h)]
+                        if second_subtitles:
+                            with st.spinner("Generating subtitles for the second video..."):
+                                second_segments=transcribe(client,second_path,work,second_subtitle_language)
+                            second_rows=[]; second_idx=1
+                            for seg in second_segments:
+                                if seg["end"]<=0 or seg["start"]>=output_seconds: continue
+                                second_rows.extend([str(second_idx),f"{srtstamp(max(0,seg['start']))} --> {srtstamp(max(seg['start']+0.15,seg['end']))}",seg["text"],""])
+                                second_idx+=1
+                            if not second_rows:
+                                raise RuntimeError("No speech was detected in the second video for subtitles.")
+                            second_srt=work/"second_video_subtitles.srt"
+                            second_srt.write_text("\\n".join(second_rows),encoding="utf-8")
+                            second_srt_path=second_srt.as_posix().replace(":","\\\\:").replace("'","\\\\'")
+                            second_filters.append(f"subtitles='{second_srt_path}':force_style='FontName=DejaVu Sans,FontSize=16,Bold=1,Outline=2,Alignment=2,MarginV=30'")
+                        for si,item in enumerate(second_overlay_items):
+                            if item["end"]<=item["start"]: raise ValueError(f"Second video message {si+1}: hide time must be after show time.")
+                            text_path=work/f"second_overlay_{si}.txt"
+                            text_path.write_text(item["text"],encoding="utf-8")
+                            second_filters.append(f"drawtext=textfile='{text_path.as_posix()}':fontcolor=0x{item['color'].lstrip('#').upper()}:fontsize={item['size']}:borderw=2:bordercolor=black:x=(w-text_w)/2:y=(h-text_h)/2:enable='between(t,{item['start']},{min(item['end'],output_seconds)})'")
+                        filters=["[0:v]"+",".join(main_filters)+"[main]","[1:v]"+",".join(second_filters)+"[second]"]
+                        stack="vstack" if dual_layout=="Top / Bottom" else "hstack"
+                        filters.append(f"[main][second]{stack}=inputs=2[combined]")
+                        global_filters=vf[2:]
+                        filters.append("[combined]"+(",".join(global_filters)+"," if global_filters else "")+"format=yuv420p[v]")
+                    else:
+                        filters=["[0:v]"+",".join(vf)+",format=yuv420p[v]"]
                     audio_maps=[]
                     audio_probe=subprocess.run(["ffprobe","-v","error","-select_streams","a:0","-show_entries","stream=index","-of","csv=p=0",str(video)],capture_output=True,text=True)
                     source_has_audio=audio_probe.returncode==0 and bool(audio_probe.stdout.strip())
@@ -771,8 +838,13 @@ with tab2:
                         if compressor: original_filter+=",acompressor=threshold=0.125:ratio=3:attack=20:release=250"
                         filters.append(original_filter+"[orig]")
                         audio_maps.append("[orig]")
+                    if dual_active and not mute_second_audio:
+                        second_audio_probe=subprocess.run(["ffprobe","-v","error","-select_streams","a:0","-show_entries","stream=index","-of","csv=p=0",str(second_path)],capture_output=True,text=True)
+                        if second_audio_probe.returncode==0 and second_audio_probe.stdout.strip():
+                            filters.append(f"[1:a:0]volume=0.7,atrim=duration={output_seconds:.4f},asetpts=PTS-STARTPTS[secondaudio]")
+                            audio_maps.append("[secondaudio]")
                     if add_audio:
-                        music_filter=f"[1:a:0]volume={music_volume},bass=g={music_bass}:f=100,treble=g={music_treble}:f=5000,equalizer=f=2500:t=q:w=1:g={music_mid},atrim=duration={output_seconds:.4f},asetpts=PTS-STARTPTS"
+                        music_filter=f"[{music_input_index}:a:0]volume={music_volume},bass=g={music_bass}:f=100,treble=g={music_treble}:f=5000,equalizer=f=2500:t=q:w=1:g={music_mid},atrim=duration={output_seconds:.4f},asetpts=PTS-STARTPTS"
                         if fade_in>0: music_filter+=f",afade=t=in:st=0:d={min(fade_in,output_seconds):.4f}"
                         if fade_out>0:
                             fade_start=max(0,output_seconds-fade_out)
@@ -780,8 +852,9 @@ with tab2:
                         if compressor: music_filter+=",acompressor=threshold=0.125:ratio=3:attack=20:release=250"
                         filters.append(music_filter+"[music]")
                         audio_maps.append("[music]")
-                    if len(audio_maps)==2:
-                        filters.append("[orig][music]amix=inputs=2:duration=longest:dropout_transition=0[a]")
+                    if len(audio_maps)>1:
+                        labels="".join(audio_maps)
+                        filters.append(labels+f"amix=inputs={len(audio_maps)}:duration=longest:dropout_transition=0[a]")
                         audio_map="[a]"
                     elif audio_maps: audio_map=audio_maps[0]
                     else: audio_map=None
