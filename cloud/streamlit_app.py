@@ -616,37 +616,42 @@ with tab2:
             work=Path(td); video=work/Path(source.name).name; video.write_bytes(source.getvalue()); total=dur(video)
             st.video(source)
 
-            st.markdown("### 🖼️ Custom crop — choose what stays visible")
+            st.markdown("### 🖼️ Custom crop — drag to select the area")
             crop_enabled=st.checkbox(
-                "Enable custom crop for the entire video",
+                "Enable visual crop for the entire video",
                 value=False,
                 key="quick_custom_crop_enable",
-                help="Choose a rectangle in the preview. The same selected area is kept in every frame of the exported video."
+                help="Drag a rectangle directly over the video frame. The selected area is applied to every frame of the exported video."
             )
-            crop_x=crop_y=0.0
-            crop_w=crop_h=100.0
+            crop_filter=None
             if crop_enabled:
-                st.caption("Adjust the crop rectangle with percentages. X/Y set its top-left corner; width/height set the visible area. The selection is applied consistently to the full video.")
-                crop_col1,crop_col2=st.columns(2)
-                crop_x=crop_col1.slider("Move crop horizontally (%)",0,90,0,1,key="quick_crop_x")
-                crop_y=crop_col2.slider("Move crop vertically (%)",0,90,0,1,key="quick_crop_y")
-                crop_col3,crop_col4=st.columns(2)
-                crop_w=crop_col3.slider("Crop width (%)",10,100-crop_x,100-crop_x,1,key="quick_crop_width")
-                crop_h=crop_col4.slider("Crop height (%)",10,100-crop_y,100-crop_y,1,key="quick_crop_height")
-                try:
-                    from PIL import Image
-                    preview_frame=work/"quick_crop_preview.jpg"
-                    ff(["-ss",f"{min(1.0,max(0.0,total/4)):.2f}","-i",str(video),"-frames:v","1",str(preview_frame)])
-                    with Image.open(preview_frame) as frame:
-                        frame=frame.convert("RGB")
-                        px=int(frame.width*crop_x/100); py=int(frame.height*crop_y/100)
-                        pw=max(1,int(frame.width*crop_w/100)); ph=max(1,int(frame.height*crop_h/100))
-                        selected_preview=frame.crop((px,py,min(frame.width,px+pw),min(frame.height,py+ph)))
-                        st.image(selected_preview,caption="Preview of the area that will remain visible throughout the exported video.",use_container_width=True)
-                except Exception as crop_preview_error:
-                    st.warning("Crop preview is unavailable for this file, but the selected crop will still be applied during export.")
-                st.info(f"Selected area: X {crop_x}% · Y {crop_y}% · Width {crop_w}% · Height {crop_h}%")
-
+                from PIL import Image
+                from streamlit_cropper import st_cropper
+                preview_frame=work/"quick_crop_preview.jpg"
+                ff(["-ss",f"{min(1.0,max(0.0,total/4)):.2f}","-i",str(video),"-frames:v","1",str(preview_frame)])
+                with Image.open(preview_frame) as frame:
+                    frame=frame.convert("RGB")
+                    st.caption("Drag on the frame to draw your crop rectangle. You can resize and move the rectangle until it covers exactly what you want to keep.")
+                    crop_box=st_cropper(
+                        frame,
+                        realtime_update=True,
+                        box_color="#00A6FF",
+                        aspect_ratio=None,
+                        return_type="box",
+                        key="quick_visual_cropper"
+                    )
+                    if crop_box and crop_box.get("width",0)>1 and crop_box.get("height",0)>1:
+                        cx=max(0,min(frame.width-2,int(crop_box["left"])))
+                        cy=max(0,min(frame.height-2,int(crop_box["top"])))
+                        cw=max(2,min(frame.width-cx,int(crop_box["width"])))
+                        ch=max(2,min(frame.height-cy,int(crop_box["height"])))
+                        # Align to even pixel dimensions for reliable H.264 encoding.
+                        cx-=cx%2; cy-=cy%2; cw-=cw%2; ch-=ch%2
+                        crop_filter=f"crop={cw}:{ch}:{cx}:{cy}"
+                        st.image(frame.crop((cx,cy,cx+cw,cy+ch)),caption="Selected crop preview — this same area will be used throughout the video.",use_container_width=True)
+                        st.caption(f"Crop area: {cw} × {ch} px, starting at ({cx}, {cy}).")
+                    else:
+                        st.info("Draw a crop rectangle on the frame to activate custom cropping.")
             st.markdown("### 🎮 Dual Video / Split Screen")
             dual_enable=st.checkbox("Add a second video (split-screen)",value=False,key="quick_dual_enable")
             dual_video=None
@@ -843,7 +848,6 @@ with tab2:
             if st.button("Render edit",disabled=end<=start or not rights_ok or not audio_ready or (dual_enable and dual_video is None)):
                 try:
                     w,h={"9:16":(1080,1920),"1:1":(1080,1080),"4:5":(1080,1350),"16:9":(1920,1080)}[ratio]
-                    crop_filter=f"crop=iw*{crop_w/100:.4f}:ih*{crop_h/100:.4f}:iw*{crop_x/100:.4f}:ih*{crop_y/100:.4f}" if crop_enabled else None
                     vf=[f"setpts=PTS/{speed}"]
                     if crop_filter: vf.append(crop_filter)
                     vf.append(f"scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h}")
