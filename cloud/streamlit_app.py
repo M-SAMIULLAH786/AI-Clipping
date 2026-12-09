@@ -615,6 +615,38 @@ with tab2:
         with tempfile.TemporaryDirectory() as td:
             work=Path(td); video=work/Path(source.name).name; video.write_bytes(source.getvalue()); total=dur(video)
             st.video(source)
+
+            st.markdown("### 🖼️ Custom crop — choose what stays visible")
+            crop_enabled=st.checkbox(
+                "Enable custom crop for the entire video",
+                value=False,
+                key="quick_custom_crop_enable",
+                help="Choose a rectangle in the preview. The same selected area is kept in every frame of the exported video."
+            )
+            crop_x=crop_y=0.0
+            crop_w=crop_h=100.0
+            if crop_enabled:
+                st.caption("Adjust the crop rectangle with percentages. X/Y set its top-left corner; width/height set the visible area. The selection is applied consistently to the full video.")
+                crop_col1,crop_col2=st.columns(2)
+                crop_x=crop_col1.slider("Move crop horizontally (%)",0,90,0,1,key="quick_crop_x")
+                crop_y=crop_col2.slider("Move crop vertically (%)",0,90,0,1,key="quick_crop_y")
+                crop_col3,crop_col4=st.columns(2)
+                crop_w=crop_col3.slider("Crop width (%)",10,100-crop_x,100-crop_x,1,key="quick_crop_width")
+                crop_h=crop_col4.slider("Crop height (%)",10,100-crop_y,100-crop_y,1,key="quick_crop_height")
+                try:
+                    from PIL import Image
+                    preview_frame=work/"quick_crop_preview.jpg"
+                    ff(["-ss",f"{min(1.0,max(0.0,total/4)):.2f}","-i",str(video),"-frames:v","1",str(preview_frame)])
+                    with Image.open(preview_frame) as frame:
+                        frame=frame.convert("RGB")
+                        px=int(frame.width*crop_x/100); py=int(frame.height*crop_y/100)
+                        pw=max(1,int(frame.width*crop_w/100)); ph=max(1,int(frame.height*crop_h/100))
+                        selected_preview=frame.crop((px,py,min(frame.width,px+pw),min(frame.height,py+ph)))
+                        st.image(selected_preview,caption="Preview of the area that will remain visible throughout the exported video.",use_container_width=True)
+                except Exception as crop_preview_error:
+                    st.warning("Crop preview is unavailable for this file, but the selected crop will still be applied during export.")
+                st.info(f"Selected area: X {crop_x}% · Y {crop_y}% · Width {crop_w}% · Height {crop_h}%")
+
             st.markdown("### 🎮 Dual Video / Split Screen")
             dual_enable=st.checkbox("Add a second video (split-screen)",value=False,key="quick_dual_enable")
             dual_video=None
@@ -811,7 +843,10 @@ with tab2:
             if st.button("Render edit",disabled=end<=start or not rights_ok or not audio_ready or (dual_enable and dual_video is None)):
                 try:
                     w,h={"9:16":(1080,1920),"1:1":(1080,1080),"4:5":(1080,1350),"16:9":(1920,1080)}[ratio]
-                    vf=[f"setpts=PTS/{speed}",f"scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h}"]
+                    crop_filter=f"crop=iw*{crop_w/100:.4f}:ih*{crop_h/100:.4f}:iw*{crop_x/100:.4f}:ih*{crop_y/100:.4f}" if crop_enabled else None
+                    vf=[f"setpts=PTS/{speed}"]
+                    if crop_filter: vf.append(crop_filter)
+                    vf.append(f"scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h}")
                     preset_filters={
                         "Original":[],
                         "Cinematic":["eq=contrast=1.12:saturation=0.88:gamma=0.98"],
@@ -931,7 +966,9 @@ with tab2:
                     args+=["-filter_complex"]
                     if dual_active:
                         region_w,region_h=(w,h//2) if dual_layout=="Top / Bottom" else (w//2,h)
-                        main_filters=[vf[0],f"scale={region_w}:{region_h}:force_original_aspect_ratio=increase,crop={region_w}:{region_h}","fps=30","setsar=1"]
+                        main_filters=[vf[0]]
+                        if crop_filter: main_filters.append(crop_filter)
+                        main_filters += [f"scale={region_w}:{region_h}:force_original_aspect_ratio=increase,crop={region_w}:{region_h}","fps=30","setsar=1"]
                         if second_fit=="Fit full video (no cropping)":
                             second_scale=f"scale={region_w}:{region_h}:force_original_aspect_ratio=decrease,pad={region_w}:{region_h}:(ow-iw)/2:(oh-ih)/2:color=black"
                         else:
