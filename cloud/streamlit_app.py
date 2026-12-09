@@ -637,8 +637,7 @@ with tab2:
                         realtime_update=True,
                         box_color="#00A6FF",
                         aspect_ratio=None,
-                        return_type="box",
-                        key="quick_visual_cropper"
+                        return_type="box"
                     )
                     if crop_box and crop_box.get("width",0)>1 and crop_box.get("height",0)>1:
                         cx=max(0,min(frame.width-2,int(crop_box["left"])))
