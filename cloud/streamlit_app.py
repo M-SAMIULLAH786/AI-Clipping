@@ -996,7 +996,7 @@ with tab2:
                         filters=["[0:v]"+",".join(main_filters)+"[main]","[1:v]"+",".join(second_filters)+"[second]"]
                         stack="vstack" if dual_layout=="Top / Bottom" else "hstack"
                         filters.append(f"[main][second]{stack}=inputs=2[combined]")
-                        global_filters=vf[2:]
+                        global_filters=vf[3:] if crop_filter else vf[2:]
                         filters.append("[combined]"+(",".join(global_filters)+"," if global_filters else "")+"format=yuv420p[v]")
                     else:
                         filters=["[0:v]"+",".join(vf)+",format=yuv420p[v]"]
