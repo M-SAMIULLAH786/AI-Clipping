@@ -707,9 +707,23 @@ with tab2:
             st.markdown("### Automatic subtitles")
             auto_subtitles=st.checkbox("Generate and add subtitles automatically?",value=False,key="quick_manual_auto_subtitles")
             subtitle_language="Auto detect"
+            subtitle_size=26
+            subtitle_color="#FFFFFF"
+            subtitle_position="Bottom center"
             if auto_subtitles:
                 subtitle_language=st.selectbox("Subtitle language",["Auto detect","English","Urdu","Hindi","Arabic","Spanish","French"],key="quick_manual_subtitle_language")
-                st.caption("Clipify will transcribe the selected portion and burn the subtitles into your edited video. Leave this unchecked for no subtitles.")
+                st.markdown("**Customize your subtitles**")
+                sub_col1,sub_col2=st.columns(2)
+                subtitle_size=sub_col1.slider("Subtitle size",14,64,26,2,key="quick_manual_subtitle_size")
+                subtitle_color=sub_col2.color_picker("Subtitle colour","#FFFFFF",key="quick_manual_subtitle_color")
+                subtitle_position=st.selectbox(
+                    "Subtitle position",
+                    ["Bottom center","Top center","Middle center"],
+                    index=0,
+                    key="quick_manual_subtitle_position",
+                    help="Choose where the subtitles appear in the exported video."
+                )
+                st.caption("Clipify transcribes the selected portion and burns your customized subtitles into the edited video. Leave the checkbox off for no subtitles.")
 
             st.markdown("### Text that stays for the whole video")
             brand=st.text_input("Channel name / permanent title",placeholder="e.g. My Gaming Channel")
@@ -885,7 +899,12 @@ with tab2:
                         subtitle_file=work/"quick_editor_subtitles.srt"
                         subtitle_file.write_text("\n".join(subtitle_rows),encoding="utf-8")
                         subtitle_path=subtitle_file.as_posix().replace(":","\\:").replace("'","\\'")
-                        vf.append(f"subtitles='{subtitle_path}':force_style='FontName=DejaVu Sans,FontSize=18,Bold=1,Outline=2,Alignment=2,MarginV=90'")
+                        subtitle_alignment={"Bottom center":2,"Middle center":5,"Top center":8}[subtitle_position]
+                        # ASS colours use &HAABBGGRR (alpha, blue, green, red).
+                        subtitle_rgb=subtitle_color.lstrip("#")
+                        subtitle_ass_color=f"&H00{subtitle_rgb[4:6]}{subtitle_rgb[2:4]}{subtitle_rgb[0:2]}"
+                        subtitle_margin=70 if subtitle_position=="Bottom center" else (70 if subtitle_position=="Top center" else 0)
+                        vf.append(f"subtitles='{subtitle_path}':force_style='FontName=DejaVu Sans,FontSize={subtitle_size},Bold=1,PrimaryColour={subtitle_ass_color},OutlineColour=&H00000000,Outline=2,Shadow=1,Alignment={subtitle_alignment},MarginV={subtitle_margin}'")
                     def add_textfile(text_value,filename):
                         p=work/filename; p.write_text(text_value,encoding="utf-8"); return p.as_posix()
                     def ff_color(value):
