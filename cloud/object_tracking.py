@@ -156,7 +156,7 @@ def track_and_render(source, output, roi, effect="Sticker", sticker="STAR",
     if not ffmpeg:
         raise RuntimeError("FFmpeg is missing.")
     cmd = [ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-i", str(silent),
-           "-i", str(source), "-ss", f"{start:.4f}", "-t", f"{(processed / fps):.4f}",
+           "-ss", f"{start:.4f}", "-i", str(source), "-t", f"{(processed / fps):.4f}",
            "-map", "0:v:0", "-map", "1:a:0?", "-c:v", "libx264", "-preset", "veryfast",
            "-crf", "23", "-c:a", "aac", "-shortest", "-movflags", "+faststart", str(output)]
     run = subprocess.run(cmd, capture_output=True, text=True)
