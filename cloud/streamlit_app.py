@@ -812,52 +812,98 @@ with tab2:
             def sync_mute_audio():
                 if st.session_state.get("quick_mute_original"):
                     st.session_state["quick_add_audio"]=True
-            mute_original=force_replace_audio or st.checkbox("Mute original video audio",value=False,key="quick_mute_original",on_change=sync_mute_audio)
-            add_audio=force_replace_audio or st.checkbox("Add background audio / music",value=mute_original,key="quick_add_audio")
-            audio_source=None
-            audio_url=""
-            replacement_music=None
-            music_volume=0.5
-            original_volume=0.7
-            original_bass=0.0
-            original_treble=0.0
-            compressor=False
-            normalize=False
-            loop_music=True
-            fade_in=0.0
-            fade_out=0.0
-            if add_audio:
-                st.caption("Choose a track you created, own, or are licensed to use. The export automatically fits the video length.")
-                if force_replace_audio:
-                    st.success("Safe-remix mode: original main-video audio and second-video audio will both be excluded from the export.")
-                audio_source=st.radio("New audio source",["Upload from my PC","Direct online audio-file URL"],horizontal=True,key="quick_audio_source")
-                if audio_source=="Upload from my PC":
-                    replacement_music=st.file_uploader("Choose background audio",type=["mp3","wav","m4a","aac","ogg"],key="quick_editor_music")
+            advanced_audio=st.checkbox("🎼 Enable Advanced Audio Timeline",value=False,key="quick_advanced_audio",help="Create multiple timed music sections and mute original audio during selected ranges.")
+            advanced_music_tracks=[]
+            original_mute_ranges=[]
+            if advanced_audio:
+                st.caption("Times are measured from the beginning of the final exported clip, after trimming and speed adjustment.")
+                st.markdown("#### Original video audio")
+                keep_original_audio=st.checkbox("Keep original video audio",value=True,key="quick_adv_keep_original")
+                if keep_original_audio:
+                    advanced_original_volume=st.slider("Original audio volume (%)",0,200,100,5,key="quick_adv_original_volume")/100
+                    mute_count=st.number_input("Number of original-audio mute ranges",0,12,0,1,key="quick_adv_mute_count")
+                    for mi in range(int(mute_count)):
+                        with st.expander(f"Mute range {mi+1}",expanded=(mi==0)):
+                            ma,mb=st.columns(2)
+                            mute_a=ma.number_input("Mute from (sec)",min_value=0.0,value=0.0,step=0.5,key=f"quick_adv_mute_a_{mi}")
+                            mute_b=mb.number_input("Restore at (sec)",min_value=0.1,value=3.0,step=0.5,key=f"quick_adv_mute_b_{mi}")
+                            if mute_b<=mute_a: st.error("Restore time must be later than mute start.")
+                            else: original_mute_ranges.append((mute_a,mute_b))
                 else:
-                    audio_url=st.text_input("Direct audio file URL",placeholder="https://example.com/licensed-audio.mp3",key="quick_audio_url")
-                    st.caption("YouTube/Spotify page links are not supported. Download your own/licensed audio through an authorized source and upload it instead.")
-                st.markdown("**Audio mixer**")
-                music_volume=st.slider("Background music volume (%)",0,200,60,5,key="quick_music_volume")/100
-                if not mute_original:
-                    original_volume=st.slider("Original video volume (%)",0,200,70,5,key="quick_original_volume")/100
-                st.markdown("**Equalizer & sound enhancement**")
-                music_bass=st.slider("Background music bass boost (dB)",-12.0,12.0,0.0,0.5,key="quick_music_bass")
-                music_treble=st.slider("Background music treble (dB)",-12.0,12.0,0.0,0.5,key="quick_music_treble")
-                music_mid=st.slider("Background music presence / clarity (dB)",-12.0,12.0,0.0,0.5,key="quick_music_mid")
-                if not mute_original:
-                    original_bass=st.slider("Original audio bass (dB)",-12.0,12.0,0.0,0.5,key="quick_original_bass")
-                    original_treble=st.slider("Original audio treble (dB)",-12.0,12.0,0.0,0.5,key="quick_original_treble")
-                else:
-                    original_bass=original_treble=0.0
-                compressor=st.checkbox("Enable audio compressor (even out loud and quiet parts)",value=False,key="quick_audio_compressor")
-                normalize=st.checkbox("Normalize final audio loudness",value=False,key="quick_audio_normalize")
-                loop_music=st.checkbox("Loop short music to fill the video",True,key="quick_loop_music")
-                fade_in=st.slider("Music fade-in (seconds)",0.0,5.0,0.0,0.5,key="quick_music_fade_in")
-                fade_out=st.slider("Music fade-out (seconds)",0.0,5.0,0.5,0.5,key="quick_music_fade")
-            elif not mute_original:
-                original_volume=st.slider("Original video volume (%)",0,200,100,5,key="quick_original_only_volume")/100
+                    advanced_original_volume=0.0
+                    st.info("Original video audio will be completely muted.")
+                st.divider()
+                st.markdown("#### Timed music sections")
+                music_track_count=st.number_input("Number of music sections",0,8,1,1,key="quick_adv_music_count")
+                for ti in range(int(music_track_count)):
+                    with st.expander(f"Music section {ti+1}",expanded=(ti==0)):
+                        music_file=st.file_uploader("Choose music file",type=["mp3","wav","m4a","aac","ogg"],key=f"quick_adv_music_file_{ti}")
+                        ta,tb=st.columns(2)
+                        track_start=ta.number_input("Start at (sec)",min_value=0.0,value=float(ti*5),step=0.5,key=f"quick_adv_music_start_{ti}")
+                        track_end=tb.number_input("End at (sec)",min_value=0.1,value=float(ti*5+3),step=0.5,key=f"quick_adv_music_end_{ti}")
+                        track_volume=st.slider("Music volume (%)",0,200,60,5,key=f"quick_adv_music_volume_{ti}")/100
+                        tf1,tf2=st.columns(2)
+                        track_fade_in=tf1.slider("Fade in (sec)",0.0,3.0,0.0,0.1,key=f"quick_adv_music_fadein_{ti}")
+                        track_fade_out=tf2.slider("Fade out (sec)",0.0,3.0,0.3,0.1,key=f"quick_adv_music_fadeout_{ti}")
+                        if track_end<=track_start: st.error("Music end time must be later than start time.")
+                        elif music_file is None: st.warning("Upload a music file for this section.")
+                        else:
+                            advanced_music_tracks.append({"file":music_file,"start":track_start,"end":track_end,"volume":track_volume,"fade_in":track_fade_in,"fade_out":track_fade_out})
+                st.caption("Different music files can play in different sections. Overlapping sections will mix together.")
+                mute_original=False
+                add_audio=False
+                audio_source=None
+                audio_url=""
+                replacement_music=None
+                music_volume=0.0
+                original_volume=advanced_original_volume
+                original_bass=original_treble=0.0
+                music_bass=music_treble=music_mid=0.0
+                compressor=False
+                normalize=False
+                loop_music=False
+                fade_in=fade_out=0.0
+            else:
+                mute_original=force_replace_audio or st.checkbox("Mute original video audio",value=False,key="quick_mute_original",on_change=sync_mute_audio)
+                add_audio=force_replace_audio or st.checkbox("Add background audio / music",value=mute_original,key="quick_add_audio")
+                audio_source=None
+                audio_url=""
+                replacement_music=None
+                music_volume=0.5
+                original_volume=0.7
+                original_bass=original_treble=0.0
+                compressor=False
+                normalize=False
+                loop_music=True
+                fade_in=fade_out=0.0
+                if add_audio:
+                    st.caption("Choose a track you created, own, or are licensed to use. The export automatically fits the video length.")
+                    if force_replace_audio: st.success("Safe-remix mode: original main-video audio and second-video audio will both be excluded from the export.")
+                    audio_source=st.radio("New audio source",["Upload from my PC","Direct online audio-file URL"],horizontal=True,key="quick_audio_source")
+                    if audio_source=="Upload from my PC":
+                        replacement_music=st.file_uploader("Choose background audio",type=["mp3","wav","m4a","aac","ogg"],key="quick_editor_music")
+                    else:
+                        audio_url=st.text_input("Direct audio file URL",placeholder="https://example.com/licensed-audio.mp3",key="quick_audio_url")
+                        st.caption("YouTube/Spotify page links are not supported. Upload audio you own or are licensed to use.")
+                    st.markdown("**Audio mixer**")
+                    music_volume=st.slider("Background music volume (%)",0,200,60,5,key="quick_music_volume")/100
+                    if not mute_original: original_volume=st.slider("Original video volume (%)",0,200,70,5,key="quick_original_volume")/100
+                    st.markdown("**Equalizer & sound enhancement**")
+                    music_bass=st.slider("Background music bass boost (dB)",-12.0,12.0,0.0,0.5,key="quick_music_bass")
+                    music_treble=st.slider("Background music treble (dB)",-12.0,12.0,0.0,0.5,key="quick_music_treble")
+                    music_mid=st.slider("Background music presence / clarity (dB)",-12.0,12.0,0.0,0.5,key="quick_music_mid")
+                    if not mute_original:
+                        original_bass=st.slider("Original audio bass (dB)",-12.0,12.0,0.0,0.5,key="quick_original_bass")
+                        original_treble=st.slider("Original audio treble (dB)",-12.0,12.0,0.0,0.5,key="quick_original_treble")
+                    compressor=st.checkbox("Enable audio compressor (even out loud and quiet parts)",value=False,key="quick_audio_compressor")
+                    normalize=st.checkbox("Normalize final audio loudness",value=False,key="quick_audio_normalize")
+                    loop_music=st.checkbox("Loop short music to fill the video",True,key="quick_loop_music")
+                    fade_in=st.slider("Music fade-in (seconds)",0.0,5.0,0.0,0.5,key="quick_music_fade_in")
+                    fade_out=st.slider("Music fade-out (seconds)",0.0,5.0,0.5,0.5,key="quick_music_fade")
+                elif not mute_original:
+                    original_volume=st.slider("Original video volume (%)",0,200,100,5,key="quick_original_only_volume")/100
             st.caption("Longer audio is trimmed automatically; shorter audio can loop or end naturally. The edited video duration follows the trim and speed settings.")
-            audio_ready=(not add_audio or (replacement_music is not None if audio_source=="Upload from my PC" else bool(audio_url.strip())))
+            audio_ready=(all(x["file"] is not None and x["end"]>x["start"] for x in advanced_music_tracks) if advanced_audio else (not add_audio or (replacement_music is not None if audio_source=="Upload from my PC" else bool(audio_url.strip()))))
             if st.button("Render edit",disabled=end<=start or not rights_ok or not audio_ready or (dual_enable and dual_video is None)):
                 try:
                     w,h={"9:16":(1080,1920),"1:1":(1080,1080),"4:5":(1080,1350),"16:9":(1920,1080)}[ratio]
