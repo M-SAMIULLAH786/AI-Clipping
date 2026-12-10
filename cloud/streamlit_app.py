@@ -818,7 +818,7 @@ with tab2:
             if advanced_audio:
                 st.caption("Times are measured from the beginning of the final exported clip, after trimming and speed adjustment.")
                 st.markdown("#### Original video audio")
-                keep_original_audio=st.checkbox("Keep original video audio",value=True,key="quick_adv_keep_original")
+                keep_original_audio=st.checkbox("Keep original video audio",value=not force_replace_audio,disabled=force_replace_audio,key="quick_adv_keep_original",help="Disabled when Replace all source audio is selected.")
                 if keep_original_audio:
                     advanced_original_volume=st.slider("Original audio volume (%)",0,200,100,5,key="quick_adv_original_volume")/100
                     mute_count=st.number_input("Number of original-audio mute ranges",0,12,0,1,key="quick_adv_mute_count")
@@ -928,6 +928,17 @@ with tab2:
                     if denoise: vf.append("hqdn3d=1.5:1.5:3:3")
                     if vignette: vf.append("vignette=PI/5")
                     output_seconds=(end-start)/speed
+                    if advanced_audio:
+                        for range_index,(range_start,range_end) in enumerate(original_mute_ranges,1):
+                            if range_start>=output_seconds or range_end>output_seconds:
+                                raise ValueError(f"Original-audio mute range {range_index} must fit within the exported clip duration ({output_seconds:.2f}s).")
+                        for track_index,track in enumerate(advanced_music_tracks,1):
+                            if track["start"]>=output_seconds or track["end"]>output_seconds:
+                                raise ValueError(f"Music section {track_index} must fit within the exported clip duration ({output_seconds:.2f}s).")
+                            if track["fade_in"]+track["fade_out"]>track["end"]-track["start"]:
+                                raise ValueError(f"Music section {track_index}: combined fade-in and fade-out cannot exceed its duration.")
+                    if advanced_audio and preserve_speech:
+                        st.warning("AI speech preservation is handled by the standard audio mode. In Advanced Audio Timeline, use the original-audio mute ranges to control the source sound.")
                     if video_fade_in>0: vf.append(f"fade=t=in:st=0:d={min(video_fade_in,output_seconds):.3f}")
                     if video_fade_out>0: vf.append(f"fade=t=out:st={max(0,output_seconds-video_fade_out):.3f}:d={min(video_fade_out,output_seconds):.3f}")
                     if auto_subtitles:
