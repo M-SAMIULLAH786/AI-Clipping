@@ -690,6 +690,67 @@ with tab2:
             st.markdown("### Single-clip manual editor")
             start=st.number_input("Start seconds",0.0,float(max(0,total-.2)),0.0)
             end=st.number_input("End seconds",.2,float(total),float(total))
+            st.markdown("### 🎯 AI Object & Motion Tracking")
+            tracking_enabled=st.checkbox(
+                "Enable AI Object Tracking & Effects",
+                value=False,
+                key="quick_object_tracking_enable",
+                help="Select one object with a rectangle, then follow it through the selected clip."
+            )
+            tracking_roi=None
+            tracking_effect="Sticker"
+            tracking_sticker="STAR"
+            tracking_label="Look here!"
+            tracking_custom_sticker=None
+            tracking_sticker_scale=1.0
+            if tracking_enabled:
+                st.caption("Select one clear person, vehicle, animal or object. Clipify follows the selected visual target; it does not identify who the person is.")
+                from PIL import Image
+                from streamlit_cropper import st_cropper
+                tracking_preview=work/"object_tracking_preview.jpg"
+                ff(["-ss",f"{start:.3f}","-i",str(video),"-frames:v","1",str(tracking_preview)])
+                with Image.open(tracking_preview) as tracking_frame:
+                    tracking_frame=tracking_frame.convert("RGB")
+                    st.caption("Drag a rectangle around the target in this frame. Keep the box tight, but include the whole object.")
+                    tracking_box=st_cropper(
+                        tracking_frame,
+                        realtime_update=True,
+                        box_color="#FFB000",
+                        aspect_ratio=None,
+                        return_type="box"
+                    )
+                    if tracking_box and tracking_box.get("width",0)>7 and tracking_box.get("height",0)>7:
+                        tx=max(0,min(tracking_frame.width-2,int(tracking_box["left"])))
+                        ty=max(0,min(tracking_frame.height-2,int(tracking_box["top"])))
+                        tw=max(8,min(tracking_frame.width-tx,int(tracking_box["width"])))
+                        th=max(8,min(tracking_frame.height-ty,int(tracking_box["height"])))
+                        tracking_roi=(tx,ty,tw,th)
+                        st.image(tracking_frame.crop((tx,ty,tx+tw,ty+th)),caption="Selected tracking target",width=260)
+                    else:
+                        st.info("Draw a rectangle around the target to activate tracking.")
+                tracking_effect=st.selectbox(
+                    "Effect attached to the tracked object",
+                    ["Sticker","Blur","Highlight","Outline","Label"],
+                    key="quick_object_tracking_effect",
+                    help="Blur obscures the selected object. Highlight and Outline mark its tracked position."
+                )
+                if tracking_effect=="Sticker":
+                    st.markdown("**Built-in sticker gallery**")
+                    tracking_sticker=st.selectbox(
+                        "Choose a sticker",
+                        ["STAR","FIRE","CROWN","HEART","WOW","LIGHTNING"],
+                        format_func=lambda v: {"STAR":"⭐ Star","FIRE":"🔥 Fire","CROWN":"👑 Crown","HEART":"❤️ Heart","WOW":"💥 Wow","LIGHTNING":"⚡ Lightning"}[v],
+                        key="quick_object_tracking_sticker"
+                    )
+                    tracking_custom_sticker=st.file_uploader(
+                        "Or upload your own transparent sticker (PNG)",
+                        type=["png"],
+                        key="quick_object_tracking_custom_sticker"
+                    )
+                    tracking_sticker_scale=st.slider("Sticker size",0.5,2.0,1.0,0.1,key="quick_object_tracking_sticker_scale")
+                elif tracking_effect=="Label":
+                    tracking_label=st.text_input("Tracked object label","Look here!",max_chars=60,key="quick_object_tracking_label")
+                st.caption("Tracking is frame-by-frame and works best when the target stays visible. Fast movement, similar-looking objects and long occlusion can cause drift. One target is tracked per export.")
             ratio=st.selectbox("Aspect ratio",["9:16","1:1","4:5","16:9"],key="edit_ratio")
             speed=st.select_slider("Speed",[.5,.75,1.0,1.25,1.5,2.0],value=1.0)
             brightness=st.slider("Brightness",-.3,.3,0.0,.05); contrast=st.slider("Contrast",.5,1.8,1.0,.05); saturation=st.slider("Saturation",0.0,2.0,1.0,.1)
@@ -986,6 +1047,24 @@ with tab2:
                         text_style=draw_style(ov["shape"])
                         text_fontfile=font_choices[ov["font"]]
                         vf.append(f"drawtext=textfile='{textfile}':fontfile='{text_fontfile}':fontcolor={ff_color(ov['color'])}:fontsize={ov['size']}:borderw=2:bordercolor=black{text_style}:x=(w-text_w)/2:y={y}:enable='between(t,{ov['start']},{min(ov['end'],end-start)})'")
+                    if tracking_enabled:
+                        if not tracking_roi:
+                            raise RuntimeError("Enable tracking only after drawing a target rectangle on the preview.")
+                        from object_tracking import track_and_render
+                        tracked_video=work/"object_tracked_source.mp4"
+                        with st.spinner("Tracking your selected object and rendering its effect..."):
+                            tracking_result=track_and_render(
+                                video,tracked_video,tracking_roi,effect=tracking_effect,
+                                sticker=tracking_sticker,label=tracking_label,
+                                custom_sticker=tracking_custom_sticker,start=start,end=end,
+                                sticker_scale=tracking_sticker_scale
+                            )
+                        video=tracked_video
+                        start=0.0
+                        end=tracking_result["duration"]
+                        if tracking_result["lost_frames"]>12:
+                            st.warning("The tracker lost the target for part of the clip. Review the preview carefully; a new selection may improve the result.")
+                        st.caption(f"Object tracking processed {tracking_result['frames']} frames.")
                     out=work/"edited.mp4"
                     output_seconds=(end-start)/speed
                     args=["-ss",str(start),"-t",str(end-start),"-i",str(video)]
