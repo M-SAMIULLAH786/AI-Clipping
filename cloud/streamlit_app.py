@@ -990,7 +990,12 @@ with tab2:
                             second_path=tracked_path
                         args+=["-stream_loop","-1","-i",str(second_path)]
                     music_input_index=2 if dual_active else 1
-                    if add_audio:
+                    if advanced_audio:
+                        for track_index,track in enumerate(advanced_music_tracks):
+                            music_path=work/(f"advanced_music_{track_index}"+Path(track["file"].name).suffix.lower())
+                            music_path.write_bytes(track["file"].getvalue())
+                            args+=["-i",str(music_path)]
+                    elif add_audio:
                         if audio_source=="Upload from my PC":
                             music_path=work/("replacement_audio"+Path(replacement_music.name).suffix)
                             music_path.write_bytes(replacement_music.getvalue())
@@ -1093,7 +1098,15 @@ with tab2:
                             shutil.copy2(vocal_candidates[0],vocals_path)
                         speech_input_index=(3 if dual_active else 2) if add_audio else (2 if dual_active else 1)
                         args+=["-i",str(vocals_path)]
-                    if not mute_original and not force_replace_audio and source_has_audio and original_volume>0:
+                    if advanced_audio:
+                        if keep_original_audio and source_has_audio and advanced_original_volume>0:
+                            original_filter=f"[0:a:0]atempo={speed},volume={advanced_original_volume},atrim=duration={output_seconds:.4f},asetpts=PTS-STARTPTS"
+                            if original_mute_ranges:
+                                mute_expr="+".join(f"between(t,{max(0.0,x):.4f},{min(output_seconds,y):.4f})" for x,y in original_mute_ranges)
+                                original_filter+=f",volume='if(gt({mute_expr},0),0,1)':eval=frame"
+                            filters.append(original_filter+"[orig]")
+                            audio_maps.append("[orig]")
+                    elif not mute_original and not force_replace_audio and source_has_audio and original_volume>0:
                         if preserve_speech and speech_input_index is not None:
                             original_filter=f"[{speech_input_index}:a:0]atempo={speed},volume={original_volume},atrim=duration={output_seconds:.4f},asetpts=PTS-STARTPTS"
                         else:
@@ -1106,7 +1119,24 @@ with tab2:
                         if second_audio_probe.returncode==0 and second_audio_probe.stdout.strip():
                             filters.append(f"[1:a:0]volume={second_audio_volume},atrim=duration={output_seconds:.4f},asetpts=PTS-STARTPTS[secondaudio]")
                             audio_maps.append("[secondaudio]")
-                    if add_audio:
+                    if advanced_audio:
+                        for track_index,track in enumerate(advanced_music_tracks):
+                            track_input_index=music_input_index+track_index
+                            track_start=max(0.0,float(track["start"]))
+                            track_end=min(output_seconds,float(track["end"]))
+                            if track_end<=track_start: continue
+                            segment_duration=track_end-track_start
+                            music_filter=f"[{track_input_index}:a:0]atrim=duration={segment_duration:.4f},asetpts=PTS-STARTPTS,volume={track['volume']:.4f}"
+                            if track["fade_in"]>0:
+                                music_filter+=f",afade=t=in:st=0:d={min(float(track['fade_in']),segment_duration):.4f}"
+                            if track["fade_out"]>0:
+                                fade_start=max(0.0,segment_duration-float(track["fade_out"]))
+                                music_filter+=f",afade=t=out:st={fade_start:.4f}:d={min(float(track['fade_out']),segment_duration):.4f}"
+                            delay_ms=int(round(track_start*1000))
+                            music_filter+=f",adelay={delay_ms}|{delay_ms},apad=whole_dur={output_seconds:.4f},atrim=duration={output_seconds:.4f}[adv_music_{track_index}]"
+                            filters.append(music_filter)
+                            audio_maps.append(f"[adv_music_{track_index}]")
+                    elif add_audio:
                         music_filter=f"[{music_input_index}:a:0]volume={music_volume},bass=g={music_bass}:f=100,treble=g={music_treble}:f=5000,equalizer=f=2500:t=q:w=1:g={music_mid},atrim=duration={output_seconds:.4f},asetpts=PTS-STARTPTS"
                         if fade_in>0: music_filter+=f",afade=t=in:st=0:d={min(fade_in,output_seconds):.4f}"
                         if fade_out>0:
