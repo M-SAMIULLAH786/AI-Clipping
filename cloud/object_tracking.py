@@ -62,7 +62,8 @@ def track_and_render(source, output, roi, effect="Sticker", sticker="STAR",
         cap.release()
         raise RuntimeError("Could not read the selected tracking start frame.")
     tracker = _tracker(cv2)
-    if not tracker.init(first, (x, y, w, h)):
+    initialized = tracker.init(first, (x, y, w, h))
+    if initialized is False:
         cap.release()
         raise RuntimeError("The tracker could not initialize. Select a clearer, more distinctive object.")
     silent = output.with_name(output.stem + "_silent.mp4")
@@ -78,6 +79,7 @@ def track_and_render(source, output, roi, effect="Sticker", sticker="STAR",
             cap.release(); writer.release()
             raise RuntimeError("The custom sticker must be a valid transparent PNG or image.") from exc
     lost_frames = 0
+    total_lost_frames = 0
     processed = 0
     last_box = (x, y, w, h)
     try:
@@ -97,6 +99,7 @@ def track_and_render(source, output, roi, effect="Sticker", sticker="STAR",
                 lost_frames = 0
             else:
                 lost_frames += 1
+                total_lost_frames += 1
                 bx, by, bw, bh = last_box
             if success or lost_frames <= 12:
                 if effect == "Blur":
@@ -134,7 +137,7 @@ def track_and_render(source, output, roi, effect="Sticker", sticker="STAR",
                         fill = palette.get(sticker, (255,190,35,255))
                         draw.rounded_rectangle((8,8,232,182), radius=36, fill=fill, outline=(255,255,255,255), width=8)
                         font = ImageFont.load_default()
-                        glyph = {"STAR":"★","FIRE":"FIRE","CROWN":"♛","HEART":"♥","WOW":"WOW","LIGHTNING":"⚡"}.get(sticker,"★")
+                        glyph = {"STAR":"STAR","FIRE":"FIRE","CROWN":"CROWN","HEART":"LOVE","WOW":"WOW","LIGHTNING":"ZAP"}.get(sticker,"★")
                         draw.text((120,95), glyph, anchor="mm", fill=(255,255,255,255), font=font, stroke_width=1, stroke_fill=(35,35,35,255))
                     icon.thumbnail((sw, sh), Image.Resampling.LANCZOS)
                     rgba = Image.fromarray(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)).convert("RGBA")
@@ -163,4 +166,4 @@ def track_and_render(source, output, roi, effect="Sticker", sticker="STAR",
     silent.unlink(missing_ok=True)
     if run.returncode:
         raise RuntimeError(run.stderr[-1800:])
-    return {"frames": processed, "duration": round(processed / fps, 2), "lost_frames": lost_frames}
+    return {"frames": processed, "duration": round(processed / fps, 2), "lost_frames": total_lost_frames}
